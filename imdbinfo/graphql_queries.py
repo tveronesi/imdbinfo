@@ -1,4 +1,4 @@
-"""GraphQL query documents used by :func:`imdbinfo.services._get_movie_graphql`."""
+"""GraphQL query documents used by :mod:`imdbinfo.services`."""
 
 MOVIE_QUERY = """
 query Title($id: ID!) {
@@ -1205,6 +1205,334 @@ query Title($id: ID!) {
       isRatable
     }
 
+  }
+}
+"""
+
+AWARDS_QUERY = """
+query TitleAwards($id: ID!, $after: ID) {
+  title(id: $id) {
+    id
+    awardNominations(first: 250, after: $after) {
+      total
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+      edges {
+        node {
+          id
+          isWinner
+          award {
+            id
+            text
+            event {
+              id
+              text
+            }
+            eventEdition {
+              id
+              year
+              event {
+                id
+                text
+              }
+            }
+          }
+          category {
+            text
+          }
+          awardedEntities {
+            __typename
+            ... on AwardedNames {
+              names {
+                id
+                nameText {
+                  text
+                }
+              }
+            }
+            ... on AwardedTitles {
+              secondaryAwardNames {
+                name {
+                  id
+                  nameText {
+                    text
+                  }
+                }
+                note {
+                  plainText
+                }
+              }
+            }
+          }
+          notes {
+            plainText
+          }
+          forEpisodes {
+            id
+            titleText {
+              text
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+NAME_QUERY = """
+query NameDetail($id: ID!) {
+  name(id: $id) {
+    id
+    nameText {
+      text
+    }
+    primaryImage {
+      url
+    }
+    bio {
+      text {
+        plainText
+      }
+    }
+    height {
+      displayableProperty {
+        value {
+          plainText
+        }
+      }
+    }
+    primaryProfessions {
+      category {
+        id
+      }
+    }
+    birthDate {
+      date
+    }
+    birthLocation {
+      text
+    }
+    deathDate {
+      date
+    }
+    deathLocation {
+      text
+    }
+    deathCause {
+      text
+    }
+    knownForV2 {
+      credits {
+        title {
+          id
+          titleText {
+            text
+          }
+        }
+        creditedRoles(first: 10) {
+          edges {
+            node {
+              text
+            }
+          }
+        }
+      }
+    }
+    professions {
+      professionCategory {
+        linkedCreditCategory {
+          categoryId
+        }
+      }
+    }
+    creditGroupings(first: 50) {
+      edges {
+        node {
+          grouping {
+            groupingId
+            text
+          }
+          credits(first: 250) {
+            edges {
+              node {
+                title {
+                  id
+                  originalTitleText {
+                    text
+                  }
+                  titleText {
+                    text
+                  }
+                  titleType {
+                    id
+                  }
+                  primaryImage {
+                    url
+                  }
+                  releaseYear {
+                    year
+                  }
+                  productionStatus {
+                    currentProductionStage {
+                      id
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+SEASON_EPISODES_QUERY = """
+query SeasonEpisodes($id: ID!, $season: String!, $after: ID) {
+  title(id: $id) {
+    id
+    episodes {
+      seasons {
+        number
+      }
+      totalEpisodes: episodes(first: 1) {
+        total
+      }
+      topRated: episodes(first: 1, sort: { by: RATING, order: DESC }) {
+        edges {
+          node {
+            id
+            ratingsSummary {
+              aggregateRating
+              voteCount
+            }
+          }
+        }
+      }
+      topTenEpisodes: episodes(first: 10, sort: { by: RATING, order: DESC }) {
+        edges {
+          node {
+            id
+            ratingsSummary {
+              aggregateRating
+              voteCount
+            }
+          }
+        }
+      }
+      episodes(first: 250, after: $after, filter: { includeSeasons: [$season] }) {
+        total
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        edges {
+          node {
+            id
+            titleText {
+              text
+            }
+            titleType {
+              id
+            }
+            releaseYear {
+              year
+            }
+            releaseDate {
+              year
+              month
+              day
+            }
+            primaryImage {
+              url
+            }
+            plot {
+              plotText {
+                plainText
+              }
+            }
+            ratingsSummary {
+              aggregateRating
+              voteCount
+            }
+            series {
+              episodeNumber {
+                seasonNumber
+                episodeNumber
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+ALL_EPISODES_QUERY = """
+query AllEpisodes($id: ID!, $after: ID) {
+  title(id: $id) {
+    id
+    episodes {
+      episodes(first: 250, after: $after) {
+        total
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        edges {
+          node {
+            id
+            titleText {
+              text
+            }
+            titleType {
+              id
+            }
+            releaseYear {
+              year
+            }
+            releaseDate {
+              year
+              month
+              day
+            }
+            primaryImage {
+              url
+            }
+            plot {
+              plotText {
+                plainText
+              }
+            }
+            ratingsSummary {
+              aggregateRating
+              voteCount
+            }
+            runtime {
+              seconds
+            }
+            titleGenres {
+              genres {
+                genre {
+                  text
+                }
+              }
+            }
+            series {
+              episodeNumber {
+                seasonNumber
+                episodeNumber
+              }
+            }
+          }
+        }
+      }
+    }
   }
 }
 """
