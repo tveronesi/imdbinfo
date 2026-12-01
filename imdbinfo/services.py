@@ -378,7 +378,7 @@ def get_movie(imdb_id: str, locale: Optional[str] = None) -> Optional[MovieDetai
     """Fetch detailed information for a movie, TV series, or episode.
 
     Retrieves comprehensive title details including cast, crew, ratings, plot,
-    runtime, release dates, and other metadata from IMDb.
+    runtime, release dates, and other metadata from IMDb's GraphQL API.
 
     Parameters
     ----------
@@ -397,12 +397,10 @@ def get_movie(imdb_id: str, locale: Optional[str] = None) -> Optional[MovieDetai
 
     Raises
     ------
-    HTTPError
-        If IMDb returns a non-200 HTTP status.
-    WAFError
-        If AWS WAF blocks the request (HTTP 202). Retry later or use a different IP/proxy.
+    GraphQLError
+        If the GraphQL endpoint returns a non-200 status or GraphQL errors.
     ParseError
-        If the HTML response lacks the ``__NEXT_DATA__`` JSON script tag.
+        If the title is missing from the GraphQL response.
 
     Examples
     --------
@@ -425,13 +423,6 @@ def get_movie(imdb_id: str, locale: Optional[str] = None) -> Optional[MovieDetai
     ```
     """
     return _get_movie_graphql(imdb_id, locale)
-    imdb_id, lang = normalize_imdb_id(imdb_id, locale)
-    url = f"https://www.imdb.com/{lang}/title/tt{imdb_id}/reference"
-    logger.info("Fetching movie %s", imdb_id)
-    raw_json = request_json_url(url)
-    movie = parse_json_movie(raw_json)
-    logger.debug("Fetched url %s", url)
-    return movie
 
 
 @lru_cache(maxsize=128)

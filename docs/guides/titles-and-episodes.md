@@ -2,7 +2,8 @@
 
 ## Retrieve a title
 
-`get_movie` returns detailed data for films, series, and episodes:
+`get_movie` uses IMDb's GraphQL API to return detailed data for films, series,
+and episodes:
 
 ```python
 from imdbinfo import get_movie
@@ -15,16 +16,6 @@ print([director.name for director in movie.directors])
 
 `MovieDetail.duration` is measured in minutes. It can be absent when IMDb
 does not provide a runtime.
-
-For title details through IMDb's GraphQL API instead of the HTML page, use
-`get_movie_graphql`. It returns the same model types as `get_movie`; the
-available data and release date may differ between the two sources.
-
-```python
-from imdbinfo import get_movie_graphql
-
-movie = get_movie_graphql("tt0133093")
-```
 
 ## Work with series and episodes
 
