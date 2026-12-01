@@ -295,3 +295,5 @@
   - Update `clear_all_caches()` to clear `request_json_url` and existing GraphQL caches.
   - Document deprecation of the `locale` method call parameter in favor of global `set_locale()`.
 
+## v0.16.1
+  - Fix AWS WAF handling to restore successful requests.

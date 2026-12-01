@@ -31,6 +31,8 @@ from lxml import html
 from enum import Enum
 from .locale import _retrieve_url_lang, _get_country_code_from_lang_locale
 from .exceptions import HTTPError, WAFError, GraphQLError, ParseError
+from .graphql_queries import MOVIE_QUERY
+from .graphql_adapter import graphql_title_to_next_data
 
 from .models import (
     SearchResult,
@@ -422,6 +424,7 @@ def get_movie(imdb_id: str, locale: Optional[str] = None) -> Optional[MovieDetai
     ...     print(f"Seasons: {series.info_series.display_seasons}")
     ```
     """
+    return _get_movie_graphql(imdb_id, locale)
     imdb_id, lang = normalize_imdb_id(imdb_id, locale)
     url = f"https://www.imdb.com/{lang}/title/tt{imdb_id}/reference"
     logger.info("Fetching movie %s", imdb_id)
@@ -429,6 +432,41 @@ def get_movie(imdb_id: str, locale: Optional[str] = None) -> Optional[MovieDetai
     movie = parse_json_movie(raw_json)
     logger.debug("Fetched url %s", url)
     return movie
+
+
+@lru_cache(maxsize=128)
+def _get_movie_graphql(
+    imdb_id: str, locale: Optional[str] = None
+) -> Optional[MovieDetail]:
+    """Fetch title details through IMDb's GraphQL API instead of scraping HTML.
+
+    Returns the same structure as :func:`get_movie` (``MovieDetail``,
+    ``TvSeriesDetail`` or ``TvEpisodeDetail``). GraphQL needs no WAF token.
+
+    Parameters
+    ----------
+    imdb_id : str
+        IMDb title ID, with or without the ``tt`` prefix.
+    locale : str, optional
+        Language locale code. Defaults to the global locale.
+
+    Raises
+    ------
+    GraphQLError
+        If the GraphQL request fails or returns errors.
+    ParseError
+        If the title is missing from the response.
+    """
+    imdb_id, _ = normalize_imdb_id(imdb_id, locale)
+    country = _get_country_code_from_lang_locale(locale)
+    headers = {"Content-Type": "application/json", "x-imdb-user-country": country}
+    payload = {"query": MOVIE_QUERY, "variables": {"id": f"tt{imdb_id}"}}
+    logger.info("Fetching movie %s from GraphQL API", imdb_id)
+    data = request_graphql_url(headers, f"tt{imdb_id}", payload, GRAPHQL_URL)
+    title = (data.get("data") or {}).get("title")
+    if not title:
+        raise ParseError(f"Title tt{imdb_id} not found in GraphQL response", url=GRAPHQL_URL)
+    return parse_json_movie(graphql_title_to_next_data(title))
 
 
 def get_awards(imdb_id: str, locale: Optional[str] = None) -> List[Award]:
@@ -1552,7 +1590,7 @@ def clear_all_caches() -> None:
     if hasattr(request_json_url, "cache_clear"):
         request_json_url.cache_clear()
     search_title.cache_clear()
+    _get_movie_graphql.cache_clear()
     get_media_gallery.cache_clear()
     _get_extended_title_info.cache_clear()
     _get_extended_name_info.cache_clear()
-
