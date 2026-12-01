@@ -37,38 +37,86 @@ def mock_post_factory(filename: str):
 
 
 def test_get_movie(monkeypatch):
-    monkeypatch.setattr(
-        services.niquests, "get", mock_get_factory("sample_resource.json")
-    )
-    movie = services.get_movie("tt0133093")
+    title = {
+        "id": "tt0133093",
+        "titleType": {"id": "movie"},
+        "titleText": {"text": "The Matrix"},
+        "originalTitleText": {"text": "The Matrix"},
+        "runtime": {"seconds": 8160},
+    }
+
+    def stub_post(url, *, headers, json):
+        assert url == services.GRAPHQL_URL
+        assert json["query"] == services.MOVIE_QUERY
+        assert json["variables"] == {"id": "tt0133093"}
+        return SimpleNamespace(status_code=200, json=lambda: {"data": {"title": title}})
+
+    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    services.clear_all_caches()
+    movie = services.get_movie("133093")
+    assert movie.imdbId == "tt0133093"
     assert movie.title == "The Matrix"
     assert movie.duration == 136
 
 
 def test_get_all_episodes_with_missing_numbers(monkeypatch):
-    items = [
+    edges = [
         {
-            "titleId": "tt14136640",
-            "titleText": "Joseph Losey",
-            "series": {"seasonNumber": "", "episodeNumber": ""},
-            "releaseDate": None,
+            "node": {
+                "id": "tt14136640",
+                "titleText": {"text": "Joseph Losey"},
+                "titleType": {"id": "tvEpisode"},
+                "series": {"episodeNumber": {"seasonNumber": None, "episodeNumber": None}},
+                "releaseDate": None,
+                "runtime": {"seconds": 1800},
+                "titleGenres": {"genres": [{"genre": {"text": "Documentary"}}]},
+            }
         },
         {
-            "titleId": "tt1234567",
-            "titleText": "Numbered episode",
-            "series": {"seasonNumber": "1", "episodeNumber": "2"},
-            "releaseDate": None,
+            "node": {
+                "id": "tt1234567",
+                "titleText": {"text": "Numbered episode"},
+                "titleType": {"id": "tvEpisode"},
+                "series": {"episodeNumber": {"seasonNumber": 1, "episodeNumber": 2}},
+                "releaseDate": {"year": 2020, "month": 5, "day": 10},
+                "ratingsSummary": {"aggregateRating": 8.4, "voteCount": 120},
+                "runtime": {"seconds": 2400},
+            }
         },
     ]
-    payload = {
-        "props": {"pageProps": {"searchResults": {"titleResults": {"titleListItems": items}}}}
-    }
+
+    def stub_post(url, *, headers, json):
+        assert url == services.GRAPHQL_URL
+        assert json["query"] == services.ALL_EPISODES_QUERY
+        assert json["variables"] == {"id": "tt0815353"}
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "data": {
+                    "title": {
+                        "id": "tt0815353",
+                        "episodes": {
+                            "episodes": {
+                                "total": 2,
+                                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                "edges": edges,
+                            }
+                        },
+                    }
+                }
+            },
+        )
+
     services.clear_all_caches()
-    monkeypatch.setattr(services, "request_json_url", lambda url: payload)
+    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
     episodes = services.get_all_episodes("tt0815353")
     assert len(episodes) == 2
     assert (episodes[0].season_number, episodes[0].episode_number) == (None, None)
+    assert episodes[0].genres == ["Documentary"]
+    assert episodes[0].duration == 1800
     assert (episodes[1].season_number, episodes[1].episode_number) == (1, 2)
+    assert episodes[1].release_date == "2020-05-10"
+    assert episodes[1].rating == 8.4
 
 
 def test_search_title(monkeypatch):
@@ -99,12 +147,260 @@ def test_search_title_includes_rating(monkeypatch):
 
 
 def test_get_name(monkeypatch):
-    monkeypatch.setattr(
-        services.niquests, "get", mock_get_factory("sample_person.json")
-    )
+    name_payload = {
+        "id": "nm0000126",
+        "nameText": {"text": "Kevin Costner"},
+        "primaryImage": {"url": "https://example.com/kevin.jpg"},
+        "bio": {"text": {"plainText": "Actor and filmmaker."}},
+        "height": {"displayableProperty": {"value": {"plainText": "6' 1\" (1.85 m)"}}},
+        "primaryProfessions": [{"category": {"id": "actor"}}],
+        "birthDate": {"date": "1955-01-18"},
+        "birthLocation": {"text": "Lynwood, California, USA"},
+        "deathDate": None,
+        "deathLocation": None,
+        "deathCause": None,
+        "knownForV2": {
+            "credits": [
+                {
+                    "title": {"id": "tt0099348", "titleText": {"text": "Balla coi lupi"}},
+                    "creditedRoles": {"edges": [{"node": {"text": "Lt. Dunbar"}}]},
+                }
+            ]
+        },
+        "professions": [
+            {
+                "professionCategory": {
+                    "linkedCreditCategory": {
+                        "categoryId": "amzn1.imdb.concept.name_credit_category.a9ab2a8b-9153-4edb-a27a-7c2346830d77"
+                    }
+                }
+            }
+        ],
+        "creditGroupings": {
+            "edges": [
+                {
+                    "node": {
+                        "grouping": {
+                            "groupingId": "amzn1.imdb.concept.name_credit_category.a9ab2a8b-9153-4edb-a27a-7c2346830d77",
+                            "text": "Actor",
+                        },
+                        "credits": {
+                            "edges": [
+                                {
+                                    "node": {
+                                        "title": {
+                                            "id": "tt0099348",
+                                            "originalTitleText": {"text": "Dances with Wolves"},
+                                            "titleText": {"text": "Balla coi lupi"},
+                                            "titleType": {"id": "movie"},
+                                            "primaryImage": {"url": "https://example.com/dw.jpg"},
+                                            "releaseYear": {"year": 1990},
+                                            "productionStatus": {
+                                                "currentProductionStage": {"id": "released"}
+                                            },
+                                        }
+                                    }
+                                },
+                                {
+                                    "node": {
+                                        "title": {
+                                            "id": "tt33796461",
+                                            "originalTitleText": {"text": "Headhunters"},
+                                            "titleText": {"text": "Headhunters"},
+                                            "titleType": {"id": "movie"},
+                                            "primaryImage": None,
+                                            "releaseYear": None,
+                                            "productionStatus": {
+                                                "currentProductionStage": {"id": "post_production"}
+                                            },
+                                        }
+                                    }
+                                },
+                            ]
+                        },
+                    }
+                }
+            ]
+        },
+    }
+
+    def stub_post(url, *, headers, json):
+        assert url == services.GRAPHQL_URL
+        assert json["query"] == services.NAME_QUERY
+        assert json["variables"] == {"id": "nm0000126"}
+        return SimpleNamespace(
+            status_code=200, json=lambda: {"data": {"name": name_payload}}
+        )
+
+    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    services.clear_all_caches()
     person = services.get_name("nm0000126")
     assert person.name == "Kevin Costner"
     assert "Balla coi lupi" in person.knownfor
+    assert person.jobs == ["actor"]
+    assert person.credits["actor"][0].title == "Dances with Wolves"
+    assert person.credits["actor"][0].title_localized == "Balla coi lupi"
+    assert person.unreleased_credits["actor"][0].title == "Headhunters"
+
+
+def test_get_name_missing_graphql_name(monkeypatch):
+    monkeypatch.setattr(
+        services.niquests,
+        "post",
+        lambda *args, **kwargs: SimpleNamespace(
+            status_code=200, json=lambda: {"data": {"name": None}}
+        ),
+        raising=False,
+    )
+    services.clear_all_caches()
+    with pytest.raises(ParseError) as exc_info:
+        services.get_name("nm9999997")
+    assert exc_info.value.url == services.GRAPHQL_URL
+    assert "nm9999997" in str(exc_info.value)
+
+
+def test_get_season_episodes(monkeypatch):
+    def stub_post(url, *, headers, json):
+        assert url == services.GRAPHQL_URL
+        assert json["query"] == services.SEASON_EPISODES_QUERY
+        assert json["variables"] == {"id": "tt1520211", "season": "1"}
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "data": {
+                    "title": {
+                        "id": "tt1520211",
+                        "episodes": {
+                            "seasons": [{"number": 1}, {"number": 2}],
+                            "totalEpisodes": {"total": 12},
+                            "topRated": {
+                                "edges": [
+                                    {"node": {"id": "tt1589921", "ratingsSummary": {"aggregateRating": 9.2, "voteCount": 42000}}}
+                                ]
+                            },
+                            "topTenEpisodes": {
+                                "edges": [
+                                    {"node": {"id": "tt1589921", "ratingsSummary": {"aggregateRating": 9.2, "voteCount": 42000}}}
+                                ]
+                            },
+                            "episodes": {
+                                "total": 1,
+                                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                "edges": [
+                                    {
+                                        "node": {
+                                            "id": "tt1589921",
+                                            "titleText": {"text": "Days Gone Bye"},
+                                            "titleType": {"id": "tvEpisode"},
+                                            "releaseYear": {"year": 2010},
+                                            "releaseDate": {"year": 2010, "month": 10, "day": 31},
+                                            "primaryImage": {"url": "https://example.com/ep1.jpg"},
+                                            "plot": {"plotText": {"plainText": "Rick wakes up."}},
+                                            "ratingsSummary": {"aggregateRating": 9.2, "voteCount": 42000},
+                                            "series": {"episodeNumber": {"seasonNumber": 1, "episodeNumber": 1}},
+                                        }
+                                    }
+                                ],
+                            },
+                        },
+                    }
+                }
+            },
+        )
+
+    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    services.clear_all_caches()
+    res = services.get_season_episodes("tt1520211", season=1)
+    assert res.series_imdbId == "tt1520211"
+    assert res.season_number == 1
+    assert res.total_series_seasons == 2
+    assert res.total_series_episodes == 12
+    assert res.top_rating_episode == 9.2
+    assert len(res.episodes) == 1
+    assert res.episodes[0].title == "Days Gone Bye"
+    assert res.episodes[0].release_date == "2010-10-31"
+
+
+def test_get_season_episodes_missing_graphql_title(monkeypatch):
+    monkeypatch.setattr(
+        services.niquests,
+        "post",
+        lambda *args, **kwargs: SimpleNamespace(
+            status_code=200, json=lambda: {"data": {"title": None}}
+        ),
+        raising=False,
+    )
+    services.clear_all_caches()
+    with pytest.raises(ParseError) as exc_info:
+        services.get_season_episodes("tt9999997", season=1)
+    assert exc_info.value.url == services.GRAPHQL_URL
+    assert "tt9999997" in str(exc_info.value)
+
+
+def test_get_all_episodes_paginates(monkeypatch):
+    calls = []
+
+    def stub_post(url, *, headers, json):
+        calls.append(json["variables"])
+        if len(calls) == 1:
+            assert json["variables"] == {"id": "tt0096697"}
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "data": {
+                        "title": {
+                            "id": "tt0096697",
+                            "episodes": {
+                                "episodes": {
+                                    "total": 2,
+                                    "pageInfo": {"hasNextPage": True, "endCursor": "c1"},
+                                    "edges": [
+                                        {
+                                            "node": {
+                                                "id": "tt0000001",
+                                                "titleText": {"text": "Ep 1"},
+                                                "series": {"episodeNumber": {"seasonNumber": 1, "episodeNumber": 1}},
+                                            }
+                                        }
+                                    ],
+                                }
+                            },
+                        }
+                    }
+                },
+            )
+        assert json["variables"] == {"id": "tt0096697", "after": "c1"}
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "data": {
+                    "title": {
+                        "id": "tt0096697",
+                        "episodes": {
+                            "episodes": {
+                                "total": 2,
+                                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                "edges": [
+                                    {
+                                        "node": {
+                                            "id": "tt0000002",
+                                            "titleText": {"text": "Ep 2"},
+                                            "series": {"episodeNumber": {"seasonNumber": 1, "episodeNumber": 2}},
+                                        }
+                                    }
+                                ],
+                            }
+                        },
+                    }
+                }
+            },
+        )
+
+    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    services.clear_all_caches()
+    eps = services.get_all_episodes("tt0096697")
+    assert len(calls) == 2
+    assert [e.title for e in eps] == ["Ep 1", "Ep 2"]
 
 
 # ── Exception hierarchy tests ────────────────────────────────────────────────
@@ -134,7 +430,7 @@ def test_http_error_raised_on_non_200(monkeypatch):
     monkeypatch.setattr(services.niquests, "get", _make_get_stub(404, text="not found"))
     with pytest.raises(HTTPError) as exc_info:
         services.clear_all_caches()
-        services.get_movie("tt9999999")
+        services.request_json_url("https://www.imdb.com/title/tt9999999/reference")
     err = exc_info.value
     assert err.status_code == 404
     assert "tt9999999" in err.url
@@ -147,7 +443,7 @@ def test_waf_error_raised_on_202(monkeypatch):
     )
     with pytest.raises(WAFError) as exc_info:
         services.clear_all_caches()
-        services.get_movie("tt9999998")
+        services.request_json_url("https://www.imdb.com/title/tt9999998/reference")
     err = exc_info.value
     assert err.status_code == 202
     assert "tt9999998" in err.url
@@ -172,10 +468,59 @@ def test_parse_error_raised_when_no_next_data(monkeypatch):
     )
     with pytest.raises(ParseError) as exc_info:
         services.clear_all_caches()
-        services.get_movie("tt9999997")
+        services.request_json_url("https://www.imdb.com/title/tt9999997/reference")
     err = exc_info.value
     assert "tt9999997" in err.url
     assert isinstance(err, ImdbinfoError)
+
+
+@pytest.mark.parametrize("status_code", [202, 404])
+def test_get_movie_graphql_http_error(monkeypatch, status_code):
+    def stub_post(*args, **kwargs):
+        return SimpleNamespace(status_code=status_code, text="request failed")
+
+    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    services.clear_all_caches()
+    with pytest.raises(GraphQLError) as exc_info:
+        services.get_movie("tt9999999")
+    err = exc_info.value
+    assert err.status_code == status_code
+    assert err.url == services.GRAPHQL_URL
+    assert err.query_term == "tt9999999"
+    assert err.response_text == "request failed"
+
+
+def test_get_movie_graphql_errors_payload(monkeypatch):
+    errors = [{"message": "title query failed"}]
+    monkeypatch.setattr(
+        services.niquests,
+        "post",
+        lambda *args, **kwargs: SimpleNamespace(
+            status_code=200, json=lambda: {"errors": errors}
+        ),
+        raising=False,
+    )
+    services.clear_all_caches()
+    with pytest.raises(GraphQLError) as exc_info:
+        services.get_movie("tt9999999")
+    assert exc_info.value.errors == errors
+    assert exc_info.value.query_term == "tt9999999"
+
+
+def test_get_movie_missing_graphql_title(monkeypatch):
+    monkeypatch.setattr(
+        services.niquests,
+        "post",
+        lambda *args, **kwargs: SimpleNamespace(
+            status_code=200, json=lambda: {"data": {"title": None}}
+        ),
+        raising=False,
+    )
+    services.clear_all_caches()
+    with pytest.raises(ParseError) as exc_info:
+        services.get_movie("tt9999997")
+    assert exc_info.value.url == services.GRAPHQL_URL
+    assert "tt9999997" in str(exc_info.value)
 
 
 def test_graphql_request_includes_client_headers(monkeypatch):
@@ -351,4 +696,3 @@ def test_request_json_url_caches(monkeypatch):
     services.clear_all_caches()
     data3 = services.request_json_url(url)
     assert len(calls) == 2
-

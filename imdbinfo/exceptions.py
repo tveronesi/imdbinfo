@@ -27,7 +27,7 @@ ImdbinfoError
 ├── HTTPError        — any non-200 HTTP response (status_code, url, response_text)
 │   └── WAFError     — HTTP 202 from AWS WAF enforcement
 ├── GraphQLError     — non-200 or {"errors": …} from the GraphQL endpoint
-└── ParseError       — __NEXT_DATA__ script not found in HTML response
+└── ParseError       — missing expected HTML or GraphQL data
 """
 
 from typing import Optional, List, Dict, Any
@@ -133,8 +133,10 @@ class GraphQLError(ImdbinfoError):
 
 
 class ParseError(ImdbinfoError):
-    """Raised when the expected ``__NEXT_DATA__`` JSON script tag is absent
-    from the IMDb HTML response.
+    """Raised when expected data is missing from an IMDb response.
+
+    This includes a missing ``__NEXT_DATA__`` HTML script tag or a missing
+    title in a GraphQL response.
 
     Attributes
     ----------
