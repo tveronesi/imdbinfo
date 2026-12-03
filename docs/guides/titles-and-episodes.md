@@ -2,7 +2,8 @@
 
 ## Retrieve a title
 
-`get_movie` returns detailed data for films, series, and episodes:
+`get_movie` uses IMDb's GraphQL API to return detailed data for films, series,
+and episodes:
 
 ```python
 from imdbinfo import get_movie

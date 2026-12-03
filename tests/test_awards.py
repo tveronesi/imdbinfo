@@ -1,7 +1,7 @@
-import json
-import os
-from unittest.mock import patch
-from imdbinfo import parsers, get_awards, Award, clear_all_caches
+from types import SimpleNamespace
+import pytest
+from imdbinfo import parsers, get_awards, Award, clear_all_caches, services
+from imdbinfo.exceptions import ParseError
 from imdbinfo.locale import set_locale
 from tests.test_parsers import load_sample
 
@@ -78,17 +78,111 @@ def test_parse_json_awards_empty():
     assert parsers.parse_json_awards(None) == []
 
 
-def test_get_awards_service():
-    raw_json = load_sample("sample_awards.json")
-    with patch("imdbinfo.services.request_json_url", return_value=raw_json) as mock_request:
-        clear_all_caches()
-        set_locale("it")
-        try:
-            awards = get_awards("5716464")
-        finally:
-            set_locale("en")
-        mock_request.assert_called_once_with("https://www.imdb.com/it/title/tt5716464/awards/")
-        assert isinstance(awards, list)
-        assert len(awards) == 27
-        assert isinstance(awards[0], Award)
-        assert awards[0].event == "Academy Awards, USA"
+def test_get_awards_service(monkeypatch):
+    page_1 = {
+        "data": {
+            "title": {
+                "id": "tt5716464",
+                "awardNominations": {
+                    "total": 2,
+                    "pageInfo": {"hasNextPage": True, "endCursor": "cursor_1"},
+                    "edges": [
+                        {
+                            "node": {
+                                "id": "an1",
+                                "isWinner": True,
+                                "award": {
+                                    "id": "aw1",
+                                    "text": "Oscar",
+                                    "event": {"id": "ev0000003", "text": "Academy Awards, USA"},
+                                    "eventEdition": {"id": "ee1", "year": 1944, "event": {"id": "ev0000003", "text": "Academy Awards, USA"}},
+                                },
+                                "category": {"text": "Best Picture"},
+                                "awardedEntities": {"__typename": "AwardedTitles", "secondaryAwardNames": None},
+                            }
+                        }
+                    ],
+                },
+            }
+        }
+    }
+    page_2 = {
+        "data": {
+            "title": {
+                "id": "tt5716464",
+                "awardNominations": {
+                    "total": 2,
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "edges": [
+                        {
+                            "node": {
+                                "id": "an2",
+                                "isWinner": False,
+                                "award": {
+                                    "id": "aw1",
+                                    "text": "Oscar",
+                                    "event": {"id": "ev0000003", "text": "Academy Awards, USA"},
+                                    "eventEdition": {"id": "ee1", "year": 1944, "event": {"id": "ev0000003", "text": "Academy Awards, USA"}},
+                                },
+                                "category": {"text": "Best Actor in a Leading Role"},
+                                "awardedEntities": {
+                                    "__typename": "AwardedTitles",
+                                    "secondaryAwardNames": [
+                                        {"name": {"id": "nm0000007", "nameText": {"text": "Humphrey Bogart"}}, "note": None}
+                                    ],
+                                },
+                            }
+                        }
+                    ],
+                },
+            }
+        }
+    }
+    calls = []
+
+    def stub_post(url, *, headers, json):
+        calls.append((url, headers, json))
+        assert url == services.GRAPHQL_URL
+        assert json["query"] == services.AWARDS_QUERY
+        assert headers["x-imdb-user-country"] == "IT"
+        if len(calls) == 1:
+            assert json["variables"] == {"id": "tt5716464"}
+            return SimpleNamespace(status_code=200, json=lambda: page_1)
+        assert json["variables"] == {"id": "tt5716464", "after": "cursor_1"}
+        return SimpleNamespace(status_code=200, json=lambda: page_2)
+
+    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    clear_all_caches()
+    set_locale("it")
+    try:
+        awards = get_awards("5716464")
+    finally:
+        set_locale("en")
+
+    assert len(calls) == 2
+    assert isinstance(awards, list)
+    assert len(awards) == 2
+    assert all(isinstance(a, Award) for a in awards)
+    assert awards[0].event == "Academy Awards, USA"
+    assert awards[0].status == "1944 Winner"
+    assert awards[0].award == "Oscar"
+    assert awards[0].category == "Best Picture"
+    assert awards[0].nominees == ""
+    assert awards[1].status == "1944 Nominee"
+    assert awards[1].nominees == "Humphrey Bogart"
+
+
+def test_get_awards_missing_graphql_title(monkeypatch):
+    monkeypatch.setattr(
+        services.niquests,
+        "post",
+        lambda *args, **kwargs: SimpleNamespace(
+            status_code=200, json=lambda: {"data": {"title": None}}
+        ),
+        raising=False,
+    )
+    clear_all_caches()
+    with pytest.raises(ParseError) as exc_info:
+        get_awards("tt9999997")
+    assert exc_info.value.url == services.GRAPHQL_URL
+    assert "tt9999997" in str(exc_info.value)

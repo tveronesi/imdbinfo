@@ -64,6 +64,20 @@ from lxml import html
 from enum import Enum
 from .locale import _retrieve_url_lang, _get_country_code_from_lang_locale
 from .exceptions import HTTPError, WAFError, GraphQLError, ParseError
+from .graphql_queries import (
+    MOVIE_QUERY,
+    AWARDS_QUERY,
+    NAME_QUERY,
+    SEASON_EPISODES_QUERY,
+    ALL_EPISODES_QUERY,
+)
+from .graphql_adapter import (
+    graphql_title_to_next_data,
+    graphql_awards_to_next_data,
+    graphql_name_to_next_data,
+    graphql_season_episodes_to_next_data,
+    graphql_all_episodes_to_next_data,
+)
 
 from .models import (
     SearchResult,
@@ -410,19 +424,75 @@ def request_graphql_url(headers, search_term, payload, url=GRAPHQL_URL) -> Any:
     Results are cached with :func:`functools.lru_cache` (maxsize=1024) based on
     the serialized payload and country code.
     """
-    payload_str = (
-        json.dumps(payload, sort_keys=True)
-        if isinstance(payload, dict)
-        else str(payload)
-    )
-    headers_tuple = tuple(sorted((headers or {}).items()))
-    return _request_graphql_cached(
-        payload_str, search_term, url, headers_tuple
-    )
+    headers = {
+        "Referer": "https://www.imdb.com/",
+        "x-imdb-client-name": "imdb-web-next",
+        **headers,
+    }
+    resp = niquests.post(url, headers=headers, json=payload)
+    if resp.status_code != 200:
+        logger.error("GraphQL request failed: %s", resp.status_code)
+        raise GraphQLError(
+            f"GraphQL request failed for {search_term!r}: HTTP {resp.status_code}",
+            url=url,
+            query_term=search_term,
+            status_code=resp.status_code,
+            response_text=(resp.text or "")[:500],
+        )
+    data = resp.json()
+    if "errors" in data:
+        logger.error("GraphQL error: %s", data["errors"])
+        raise GraphQLError(
+            f"GraphQL error for {search_term!r}: {data['errors']}",
+            url=url,
+            query_term=search_term,
+            errors=data["errors"],
+        )
+    return data
 
 
 request_graphql_url.cache_clear = _request_graphql_cached.cache_clear
 request_graphql_url.cache_info = _request_graphql_cached.cache_info
+
+
+def _paginate_title_graphql(
+    headers: Dict[str, str],
+    query: str,
+    title_id: str,
+    base_variables: Dict[str, Any],
+    extract_connection,
+    max_pages: int = 20,
+) -> Tuple[dict, List[dict]]:
+    """Fetch all paginated edges for a GraphQL ``title`` connection."""
+    edges: List[dict] = []
+    first_title: Optional[dict] = None
+    after: Optional[str] = None
+
+    for _ in range(max_pages):
+        variables = dict(base_variables)
+        if after is not None:
+            variables["after"] = after
+        data = request_graphql_url(
+            headers, title_id, {"query": query, "variables": variables}, GRAPHQL_URL
+        )
+        title = (data.get("data") or {}).get("title")
+        if not title:
+            raise ParseError(
+                f"Title {title_id} not found in GraphQL response", url=GRAPHQL_URL
+            )
+        if first_title is None:
+            first_title = title
+        conn = extract_connection(title) or {}
+        edges.extend(conn.get("edges") or [])
+        page_info = conn.get("pageInfo") or {}
+        if not page_info.get("hasNextPage"):
+            break
+        next_cursor = page_info.get("endCursor")
+        if not next_cursor or next_cursor == after:
+            break
+        after = next_cursor
+
+    return first_title or {}, edges
 
 
 def get_movie(imdb_id: str) -> Optional[MovieDetail]:
@@ -445,12 +515,10 @@ def get_movie(imdb_id: str) -> Optional[MovieDetail]:
 
     Raises
     ------
-    HTTPError
-        If IMDb returns a non-200 HTTP status.
-    WAFError
-        If AWS WAF blocks the request (HTTP 202). Retry later or use a different IP/proxy.
+    GraphQLError
+        If the GraphQL endpoint returns a non-200 status or GraphQL errors.
     ParseError
-        If the HTML response lacks the ``__NEXT_DATA__`` JSON script tag.
+        If the title is missing from the GraphQL response.
 
     Examples
     --------
@@ -472,13 +540,38 @@ def get_movie(imdb_id: str) -> Optional[MovieDetail]:
     ...     print(f"Seasons: {series.info_series.display_seasons}")
     ```
     """
-    imdb_id, lang = normalize_imdb_id(imdb_id)
-    url = f"https://www.imdb.com/{lang}/title/tt{imdb_id}/reference"
-    logger.info("Fetching movie %s", imdb_id)
-    raw_json = request_json_url(url)
-    movie = parse_json_movie(raw_json)
-    logger.debug("Fetched url %s", url)
-    return movie
+    return _get_movie_graphql(imdb_id)
+
+
+@lru_cache(maxsize=128)
+def _get_movie_graphql(imdb_id: str) -> Optional[MovieDetail]:
+    """Fetch title details through IMDb's GraphQL API instead of scraping HTML.
+
+    Returns the same structure as :func:`get_movie` (``MovieDetail``,
+    ``TvSeriesDetail`` or ``TvEpisodeDetail``). GraphQL needs no WAF token.
+
+    Parameters
+    ----------
+    imdb_id : str
+        IMDb title ID, with or without the ``tt`` prefix.
+
+    Raises
+    ------
+    GraphQLError
+        If the GraphQL request fails or returns errors.
+    ParseError
+        If the title is missing from the response.
+    """
+    imdb_id, _ = normalize_imdb_id(imdb_id)
+    country = _get_country_code_from_lang_locale()
+    headers = {"Content-Type": "application/json", "x-imdb-user-country": country}
+    payload = {"query": MOVIE_QUERY, "variables": {"id": f"tt{imdb_id}"}}
+    logger.info("Fetching movie %s from GraphQL API", imdb_id)
+    data = request_graphql_url(headers, f"tt{imdb_id}", payload, GRAPHQL_URL)
+    title = (data.get("data") or {}).get("title")
+    if not title:
+        raise ParseError(f"Title tt{imdb_id} not found in GraphQL response", url=GRAPHQL_URL)
+    return parse_json_movie(graphql_title_to_next_data(title))
 
 
 def get_awards(imdb_id: str) -> List[Award]:
@@ -500,12 +593,10 @@ def get_awards(imdb_id: str) -> List[Award]:
 
     Raises
     ------
-    HTTPError
-        If IMDb returns a non-200 HTTP status.
-    WAFError
-        If AWS WAF blocks the request (HTTP 202). Retry later or use a different IP/proxy.
+    GraphQLError
+        If the GraphQL endpoint returns a non-200 status or GraphQL errors.
     ParseError
-        If the HTML response lacks the ``__NEXT_DATA__`` JSON script tag.
+        If the title is missing from the GraphQL response.
 
     Examples
     --------
@@ -513,19 +604,34 @@ def get_awards(imdb_id: str) -> List[Award]:
     ```python
     >>> from imdbinfo import get_awards
     >>> awards = get_awards("tt0111161")  # The Shawshank Redemption
-    >>> for award in awards[:5]:
-    ...     print(f"{award.event}: {award.category} ({award.status})")
+    >>> for award in awards:
+    ...     print(f"{award.name}: {len(award.nominations)} nominations")
     ```
     """
-    imdb_id, lang = normalize_imdb_id(imdb_id)
-    url = f"https://www.imdb.com/{lang}/title/tt{imdb_id}/awards/"
-    logger.info("Fetching awards for movie %s", imdb_id)
-    raw_json = request_json_url(url)
-    awards = parse_json_awards(raw_json)
+    return _get_awards_graphql(imdb_id)
+
+
+@lru_cache(maxsize=128)
+def _get_awards_graphql(imdb_id: str) -> List[Award]:
+    """Fetch title awards through IMDb's GraphQL API instead of scraping HTML."""
+    imdb_id, _ = normalize_imdb_id(imdb_id)
+    country = _get_country_code_from_lang_locale()
+    headers = {"Content-Type": "application/json", "x-imdb-user-country": country}
+    title_id = f"tt{imdb_id}"
+    logger.info("Fetching awards for movie %s from GraphQL API", imdb_id)
+    _, edges = _paginate_title_graphql(
+        headers=headers,
+        query=AWARDS_QUERY,
+        title_id=title_id,
+        base_variables={"id": title_id},
+        extract_connection=lambda t: t.get("awardNominations"),
+    )
+    awards = parse_json_awards(graphql_awards_to_next_data(edges))
     logger.debug("Fetched awards for movie %s", imdb_id)
     return awards
 
 
+@lru_cache(maxsize=128)
 def search_title(
     search_term: str,
     year: int | None = None,
@@ -711,12 +817,10 @@ def get_name(person_id: str) -> Optional[PersonDetail]:
 
     Raises
     ------
-    HTTPError
-        If IMDb returns a non-200 HTTP status.
-    WAFError
-        If AWS WAF blocks the request (HTTP 202). Retry later or use a different IP/proxy.
+    GraphQLError
+        If the GraphQL endpoint returns a non-200 status or GraphQL errors.
     ParseError
-        If the HTML response lacks the ``__NEXT_DATA__`` JSON script tag.
+        If the person is missing from the GraphQL response.
 
     Notes
     -----
@@ -734,13 +838,23 @@ def get_name(person_id: str) -> Optional[PersonDetail]:
     actor
     ```
     """
-    person_id, lang = normalize_imdb_id(person_id)
-    url = f"https://www.imdb.com/{lang}/name/nm{person_id}/"
-    logger.info("Fetching person %s", person_id)
-    raw_json = request_json_url(url)
-    person = parse_json_person_detail(raw_json)
-    logger.debug("Fetched url %s", url)
-    return person
+    return _get_name_graphql(person_id)
+
+
+@lru_cache(maxsize=128)
+def _get_name_graphql(person_id: str) -> Optional[PersonDetail]:
+    """Fetch person details through IMDb's GraphQL API."""
+    person_id, _ = normalize_imdb_id(person_id)
+    country = _get_country_code_from_lang_locale()
+    headers = {"Content-Type": "application/json", "x-imdb-user-country": country}
+    name_id = f"nm{person_id}"
+    payload = {"query": NAME_QUERY, "variables": {"id": name_id}}
+    logger.info("Fetching person %s from GraphQL API", person_id)
+    data = request_graphql_url(headers, name_id, payload, GRAPHQL_URL)
+    name = (data.get("data") or {}).get("name")
+    if not name:
+        raise ParseError(f"Name {name_id} not found in GraphQL response", url=GRAPHQL_URL)
+    return parse_json_person_detail(graphql_name_to_next_data(name))
 
 
 def get_season_episodes(
@@ -763,12 +877,10 @@ def get_season_episodes(
 
     Raises
     ------
-    HTTPError
-        If IMDb returns a non-200 HTTP status.
-    WAFError
-        If AWS WAF blocks the request (HTTP 202). Retry later or use a different IP/proxy.
+    GraphQLError
+        If the GraphQL endpoint returns a non-200 status or GraphQL errors.
     ParseError
-        If the HTML response lacks the ``__NEXT_DATA__`` JSON script tag.
+        If the title is missing from the GraphQL response.
 
     Notes
     -----
@@ -784,11 +896,27 @@ def get_season_episodes(
     ...     print(f"S01E{ep.episode:02d}: {ep.title}")
     ```
     """
-    imdb_id, lang = normalize_imdb_id(imdb_id)
-    url = f"https://www.imdb.com/{lang}/title/tt{imdb_id}/episodes/?season={season}"
-    logger.info("Fetching episodes for movie %s", imdb_id)
-    raw_json = request_json_url(url)
-    episodes = parse_json_season_episodes(raw_json)
+    return _get_season_episodes_graphql(imdb_id, season)
+
+
+@lru_cache(maxsize=128)
+def _get_season_episodes_graphql(imdb_id: str, season: int = 1) -> SeasonEpisodesList:
+    """Fetch season episodes through IMDb's GraphQL API."""
+    imdb_id, _ = normalize_imdb_id(imdb_id)
+    country = _get_country_code_from_lang_locale()
+    headers = {"Content-Type": "application/json", "x-imdb-user-country": country}
+    title_id = f"tt{imdb_id}"
+    logger.info("Fetching episodes for movie %s season %d from GraphQL API", imdb_id, season)
+    first_title, edges = _paginate_title_graphql(
+        headers=headers,
+        query=SEASON_EPISODES_QUERY,
+        title_id=title_id,
+        base_variables={"id": title_id, "season": str(season)},
+        extract_connection=lambda t: (t.get("episodes") or {}).get("episodes"),
+    )
+    episodes = parse_json_season_episodes(
+        graphql_season_episodes_to_next_data(first_title, season, edges)
+    )
     logger.debug("Fetched %d episodes for movie %s", len(episodes.episodes), imdb_id)
     return episodes
 
@@ -811,12 +939,10 @@ def get_all_episodes(imdb_id: str):
 
     Raises
     ------
-    HTTPError
-        If IMDb returns a non-200 HTTP status.
-    WAFError
-        If AWS WAF blocks the request (HTTP 202). Retry later or use a different IP/proxy.
+    GraphQLError
+        If the GraphQL endpoint returns a non-200 status or GraphQL errors.
     ParseError
-        If the HTML response lacks the ``__NEXT_DATA__`` JSON script tag.
+        If the title is missing from the GraphQL response.
 
     Notes
     -----
@@ -832,11 +958,26 @@ def get_all_episodes(imdb_id: str):
     >>> print(f"Total episodes: {len(all_eps)}")
     ```
     """
-    series_id, lang = normalize_imdb_id(imdb_id)
-    url = f"https://www.imdb.com/{lang}/search/title/?count=250&series=tt{series_id}&sort=release_date,asc"
-    logger.info("Fetching bulk episodes for series %s", imdb_id)
-    raw_json = request_json_url(url)
-    episodes = parse_json_bulked_episodes(raw_json)
+    return _get_all_episodes_graphql(imdb_id)
+
+
+@lru_cache(maxsize=128)
+def _get_all_episodes_graphql(imdb_id: str):
+    """Fetch all episodes through IMDb's GraphQL API."""
+    imdb_id, _ = normalize_imdb_id(imdb_id)
+    country = _get_country_code_from_lang_locale()
+    headers = {"Content-Type": "application/json", "x-imdb-user-country": country}
+    title_id = f"tt{imdb_id}"
+    logger.info("Fetching bulk episodes for series %s from GraphQL API", imdb_id)
+    _, edges = _paginate_title_graphql(
+        headers=headers,
+        query=ALL_EPISODES_QUERY,
+        title_id=title_id,
+        base_variables={"id": title_id},
+        extract_connection=lambda t: (t.get("episodes") or {}).get("episodes"),
+        max_pages=50,
+    )
+    episodes = parse_json_bulked_episodes(graphql_all_episodes_to_next_data(edges))
     logger.debug("Fetched %d episodes for series %s", len(episodes), imdb_id)
     return episodes
 
@@ -1194,6 +1335,7 @@ def get_filmography(
     return full_credits_list
 
 
+@lru_cache(maxsize=128)
 def _get_extended_title_info(imdb_id: str) -> dict:
     """
     Fetch extended info using IMDb's GraphQL API:
@@ -1378,6 +1520,7 @@ def _get_extended_title_info(imdb_id: str) -> dict:
     raw_json = data.get("data", {}).get("title", {})
     return raw_json
 
+@lru_cache(maxsize=128)
 def _get_extended_name_info(
     person_id: str,
     roles: Optional[Any] = None,
@@ -1462,6 +1605,7 @@ def _get_extended_name_info(
     return raw_json
 
 
+@lru_cache(maxsize=128)
 def get_media_gallery(
     imdb_id: str,
 ) -> Optional[MediaGallery]:

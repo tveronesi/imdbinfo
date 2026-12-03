@@ -22,11 +22,10 @@ English.
 
 ## Caching & multi-locale retention
 
-HTTP responses (HTML scraping) and GraphQL API requests are cached in memory using `@lru_cache(maxsize=1024)` at the transport layer:
-- **HTML scraping** (`request_json_url`): Keyed by URL, which embeds the requested locale path segment (e.g. `/it/` vs `/`).
-- **GraphQL queries** (`request_graphql_url`): Keyed by the serialized query payload and request headers (including the `x-imdb-user-country` header).
-
-Because both caches naturally incorporate the locale, responses for different locales coexist in memory simultaneously without cache collisions or thrashing. Setting a new global locale with `set_locale()` does not clear the cache by default, allowing efficient multi-language workflows in long-running processes.
+HTTP responses and extended GraphQL queries are cached with an in-memory LRU cache
+(with underlying HTTP responses cached up to 1024 entries). The cache automatically
+keys entries by their complete URL (which embeds the requested locale), allowing
+responses for different locales to coexist without cache thrashing.
 
 To clear all in-memory LRU caches across services when a long-running process needs fresh data:
 

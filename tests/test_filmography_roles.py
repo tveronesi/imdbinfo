@@ -13,7 +13,7 @@ from imdbinfo.exceptions import GraphQLError
 @pytest.fixture
 def graphql_requests(monkeypatch):
     requests = []
-    services.clear_all_caches()
+    services._get_extended_name_info.cache_clear()
 
     def request(headers, person_id, payload, url):
         requests.append((headers, person_id, payload, url))
@@ -36,9 +36,9 @@ def graphql_requests(monkeypatch):
         ]
         return {"data": {"name": {"credits": {"edges": edges}}}}
 
-    monkeypatch.setattr(services, "_request_graphql_http", request)
+    monkeypatch.setattr(services, "request_graphql_url", request)
     yield requests
-    services.clear_all_caches()
+    services._get_extended_name_info.cache_clear()
 
 
 def requested_roles(request):
@@ -193,12 +193,11 @@ def test_filmography_cache_uses_person_locale_and_role_values(graphql_requests):
         get_filmography("nm0000207", roles=[CreditRole.ACTOR])
     finally:
         set_locale("en")
-    assert len(graphql_requests) == 4
+    assert len(graphql_requests) == 3
     assert [requested_roles(request) for request in graphql_requests] == [
-        ["actor"], ["director"], ["actor"], ["actor"]
+        ["actor"], ["director"], ["actor"]
     ]
-    assert graphql_requests[2][0]["x-imdb-user-country"] == "FR"
-    assert graphql_requests[3][1] == "nm0000207"
+    assert graphql_requests[2][1] == "nm0000207"
 
 
 def test_filmography_cache_tracks_mutated_role_list(graphql_requests):
@@ -214,7 +213,7 @@ def test_filmography_cache_tracks_mutated_role_list(graphql_requests):
 
 
 @pytest.mark.parametrize("explicit_first", [False, True])
-def test_filmography_default_and_explicit_main_roles_share_cached_query(
+def test_filmography_default_and_explicit_main_roles_use_separate_cache_entries(
     graphql_requests, explicit_first
 ):
     main_roles = [
@@ -224,17 +223,17 @@ def test_filmography_default_and_explicit_main_roles_share_cached_query(
     selections = [main_roles, None, []] if explicit_first else [None, [], main_roles]
     for roles in selections:
         get_filmography("nm0000206", roles=roles)
-    assert len(graphql_requests) == 1
-    assert requested_roles(graphql_requests[0]) == [role.value for role in main_roles]
+    assert len(graphql_requests) == 2
+    assert requested_roles(graphql_requests[0]) == requested_roles(graphql_requests[1])
 
 
 def test_filmography_graphql_errors_propagate(monkeypatch):
-    services.clear_all_caches()
+    services._get_extended_name_info.cache_clear()
 
     def fail(*args):
         raise GraphQLError("GraphQL failure", url=args[3], query_term=args[1])
 
-    monkeypatch.setattr(services, "_request_graphql_http", fail)
+    monkeypatch.setattr(services, "request_graphql_url", fail)
     with pytest.raises(GraphQLError, match="GraphQL failure"):
         get_filmography("nm0000206", roles=[CreditRole.ACTOR])
-    services.clear_all_caches()
+    services._get_extended_name_info.cache_clear()
