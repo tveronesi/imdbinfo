@@ -18,14 +18,6 @@
 pip install imdbinfo
 ```
 
-Check the version in Python with `imdbinfo.version` (or `imdbinfo.__version__`):
-
-```python
-import imdbinfo
-
-print(imdbinfo.version)
-```
-
 ## 🚀 Quick Start
 
 ```python

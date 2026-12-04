@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "imdbinfo"
-dynamic = ["version"]
+version = "0.16.2"
 description = "A Python service for querying IMDb data"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -70,9 +70,6 @@ docs = [
 
 [tool.setuptools]
 packages = ["imdbinfo"]
-
-[tool.setuptools.dynamic]
-version = { attr = "imdbinfo._version.__version__" }
 
 [tool.setuptools.package-data]
 "sample_json_source" = ["*"]
