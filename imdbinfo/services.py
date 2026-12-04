@@ -345,11 +345,9 @@ def _browser_get(url: str, cookies: Optional[Dict] = None) -> Any:
 
 def _http_get(url: str, cookies: Optional[Dict] = None) -> Any:
     # The WAF token is bound to the TLS fingerprint it was issued for, so any
-    # request carrying it must use the same impersonated Chrome client.
+    # request carrying it must use the same impersonated browser client.
     if cookies:
-        return curl_requests.get(
-            url, headers=HEADERS, cookies=cookies, impersonate=IMPERSONATE
-        )
+        return _browser_get(url, cookies)
     return niquests.get(url, headers=HEADERS)
 
 
