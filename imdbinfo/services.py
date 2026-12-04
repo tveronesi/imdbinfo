@@ -334,6 +334,15 @@ HEADERS = {
 }
 
 
+def _browser_get(url: str, cookies: Optional[Dict] = None) -> Any:
+    # Only send headers that are consistent with curl_cffi's impersonated
+    # fingerprint. Overriding the user-agent / sec-ch-ua headers breaks that
+    # match and IMDb answers 405 instead of the WAF challenge.
+    return curl_requests.get(
+        url, headers={"accept-language": "en-US,en;q=0.9"}, cookies=cookies, impersonate=IMPERSONATE
+    )
+
+
 def _http_get(url: str, cookies: Optional[Dict] = None) -> Any:
     # The WAF token is bound to the TLS fingerprint it was issued for, so any
     # request carrying it must use the same impersonated Chrome client.
@@ -357,7 +366,13 @@ def request_handler(url: str) -> Any:
     )
     _delete_waf_cookie_file()
     try:
-        waf_cookies = get_cookies(resp.text, USER_AGENT)
+        challenge_text = resp.text
+        if resp.status_code == 405:
+            # The plain niquests fingerprint gets a hard 405. Fetch the actual
+            # WAF challenge with the impersonated browser before solving it.
+            logger.debug("Fetching WAF challenge through browser client for %s", url)
+            challenge_text = _browser_get(url).text
+        waf_cookies = get_cookies(challenge_text, USER_AGENT)
         _save_waf_cookies(waf_cookies)
         logger.debug("WAF cookies refreshed — retrying %s", url)
         resp = _http_get(url, waf_cookies)

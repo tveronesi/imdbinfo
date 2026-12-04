@@ -298,6 +298,9 @@
 ## v0.16.1
   - Fix AWS WAF handling to restore successful requests.
 
+## v0.16.2
+  - fixing method request_json_url for waf
+
 ## v0.17.0
   - **Breaking change**: Remove deprecated `get_episodes()` function. Use `get_season_episodes()` for a specific season or `get_all_episodes()` for all episodes.
   - **Breaking change**: Remove deprecated `locale` parameter from all service method signatures (`get_movie`, `search_title`, `get_name`, `get_awards`, `get_season_episodes`, `get_all_episodes`, `get_akas`, `get_trivia`, `get_reviews`, `get_parental_guide`, `get_quotes`, `get_filmography`, `get_media_gallery`, `normalize_imdb_id`). Locale is now configured exclusively via `set_locale()`.
