@@ -423,7 +423,7 @@ Check out **[qdMovieAPI](https://github.com/tveronesi/qdMovieAPI)** — a fast, 
 
 > [!WARNING]
 > **Deprecated Notice**
-> - **`locale` Method Parameter:** Passing `locale` as a parameter directly to method calls (e.g. `get_movie("tt0133093", locale="it")`) is deprecated and will be removed in a future release. Always call `set_locale()` before calling library functions.
+> - **`locale` Method Parameter:** Passing `locale` directly to function calls (e.g., `get_movie("tt0133093", locale="it")`) is deprecated and was removed in this release. Call `set_locale()` beforehand instead.
 > - **`get_episodes()` Function:** The legacy `get_episodes()` function is deprecated. Use `get_season_episodes()` for a specific season or `get_all_episodes()` to retrieve all episodes across seasons.
 
 For the full version history, see the [GitHub Releases](https://github.com/tveronesi/imdbinfo/releases) page.
