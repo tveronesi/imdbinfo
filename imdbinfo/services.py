@@ -18,6 +18,41 @@
 # LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
+"""Service functions and HTTP transport for imdbinfo.
+
+This module is the primary entry point for all IMDb data retrieval. It provides:
+
+- **Title functions** — :func:`get_movie`, :func:`get_awards`, :func:`search_title`,
+  :func:`get_season_episodes`, :func:`get_all_episodes`, :func:`get_episodes`
+- **Person functions** — :func:`get_name`, :func:`get_filmography`
+- **Extended metadata** — :func:`get_akas`, :func:`get_trivia`, :func:`get_reviews`,
+  :func:`get_parental_guide`, :func:`get_quotes`, :func:`get_all_interests`,
+  :func:`get_media_gallery`
+- **Utilities** — :func:`normalize_imdb_id`, :func:`clear_all_caches`
+
+Transport
+---------
+HTML scraping requests go through :func:`request_json_url` (cached with
+:func:`~functools.lru_cache`, maxsize=1024, keyed on the full URL including locale).
+GraphQL API requests go through :func:`request_graphql_url` (cached by serialized
+payload + country-code header tuple).
+
+WAF handling is automatic: on any non-200 response the AWS WAF solver is invoked,
+the token is saved to ``.cache/imdbinfo/waf_cookies.json``, and the request is retried.
+
+Examples
+--------
+
+```python
+>>> from imdbinfo import get_movie, search_title
+>>> movie = get_movie("tt0133093")
+>>> print(movie.title, movie.rating)
+The Matrix 8.7
+>>> results = search_title("Inception", year=2010)
+>>> print(results.titles[0].imdbId)
+tt1375666
+```
+"""
 import re
 import sys
 import warnings
@@ -371,7 +406,7 @@ def request_handler(url: str) -> Any:
     return resp
 
 
-def request_graphql_url(headers, search_term, payload, url) -> Any:
+def _request_graphql_http(headers, search_term, payload, url) -> Any:
     headers = {
         "Referer": "https://www.imdb.com/",
         "x-imdb-client-name": "imdb-web-next",
@@ -399,11 +434,99 @@ def request_graphql_url(headers, search_term, payload, url) -> Any:
     return data
 
 
+@lru_cache(maxsize=1024)
+def _request_graphql_cached(
+    payload_str: str,
+    search_term: str,
+    url: str,
+    headers_tuple: tuple,
+) -> Any:
+    headers = dict(headers_tuple)
+    payload = json.loads(payload_str)
+    return _request_graphql_http(headers, search_term, payload, url)
+
+
+def request_graphql_url(headers, search_term, payload, url=GRAPHQL_URL) -> Any:
+    """Fetch and parse GraphQL response from IMDb.
+
+    Results are cached with :func:`functools.lru_cache` (maxsize=1024) based on
+    the serialized payload and country code.
+    """
+    headers = {
+        "Referer": "https://www.imdb.com/",
+        "x-imdb-client-name": "imdb-web-next",
+        **headers,
+    }
+    resp = niquests.post(url, headers=headers, json=payload)
+    if resp.status_code != 200:
+        logger.error("GraphQL request failed: %s", resp.status_code)
+        raise GraphQLError(
+            f"GraphQL request failed for {search_term!r}: HTTP {resp.status_code}",
+            url=url,
+            query_term=search_term,
+            status_code=resp.status_code,
+            response_text=(resp.text or "")[:500],
+        )
+    data = resp.json()
+    if "errors" in data:
+        logger.error("GraphQL error: %s", data["errors"])
+        raise GraphQLError(
+            f"GraphQL error for {search_term!r}: {data['errors']}",
+            url=url,
+            query_term=search_term,
+            errors=data["errors"],
+        )
+    return data
+
+
+request_graphql_url.cache_clear = _request_graphql_cached.cache_clear
+request_graphql_url.cache_info = _request_graphql_cached.cache_info
+
+
+def _paginate_title_graphql(
+    headers: Dict[str, str],
+    query: str,
+    title_id: str,
+    base_variables: Dict[str, Any],
+    extract_connection,
+    max_pages: int = 20,
+) -> Tuple[dict, List[dict]]:
+    """Fetch all paginated edges for a GraphQL ``title`` connection."""
+    edges: List[dict] = []
+    first_title: Optional[dict] = None
+    after: Optional[str] = None
+
+    for _ in range(max_pages):
+        variables = dict(base_variables)
+        if after is not None:
+            variables["after"] = after
+        data = request_graphql_url(
+            headers, title_id, {"query": query, "variables": variables}, GRAPHQL_URL
+        )
+        title = (data.get("data") or {}).get("title")
+        if not title:
+            raise ParseError(
+                f"Title {title_id} not found in GraphQL response", url=GRAPHQL_URL
+            )
+        if first_title is None:
+            first_title = title
+        conn = extract_connection(title) or {}
+        edges.extend(conn.get("edges") or [])
+        page_info = conn.get("pageInfo") or {}
+        if not page_info.get("hasNextPage"):
+            break
+        next_cursor = page_info.get("endCursor")
+        if not next_cursor or next_cursor == after:
+            break
+        after = next_cursor
+
+    return first_title or {}, edges
+
 def get_movie(imdb_id: str, locale: Optional[str] = None) -> Optional[MovieDetail]:
     """Fetch detailed information for a movie, TV series, or episode.
 
     Retrieves comprehensive title details including cast, crew, ratings, plot,
-    runtime, release dates, and other metadata from IMDb's GraphQL API.
+    runtime, release dates, and other metadata from IMDb.
 
     Parameters
     ----------
@@ -451,9 +574,7 @@ def get_movie(imdb_id: str, locale: Optional[str] = None) -> Optional[MovieDetai
 
 
 @lru_cache(maxsize=128)
-def _get_movie_graphql(
-    imdb_id: str, locale: Optional[str] = None
-) -> Optional[MovieDetail]:
+def _get_movie_graphql(imdb_id: str, locale: Optional[str] = None) -> Optional[MovieDetail]:
     """Fetch title details through IMDb's GraphQL API instead of scraping HTML.
 
     Returns the same structure as :func:`get_movie` (``MovieDetail``,
@@ -483,46 +604,6 @@ def _get_movie_graphql(
     if not title:
         raise ParseError(f"Title tt{imdb_id} not found in GraphQL response", url=GRAPHQL_URL)
     return parse_json_movie(graphql_title_to_next_data(title))
-
-
-def _paginate_title_graphql(
-    headers: Dict[str, str],
-    query: str,
-    title_id: str,
-    base_variables: Dict[str, Any],
-    extract_connection,
-    max_pages: int = 20,
-) -> Tuple[dict, List[dict]]:
-    """Fetch all paginated edges for a GraphQL ``title`` connection."""
-    edges: List[dict] = []
-    first_title: Optional[dict] = None
-    after: Optional[str] = None
-
-    for _ in range(max_pages):
-        variables = dict(base_variables)
-        if after is not None:
-            variables["after"] = after
-        data = request_graphql_url(
-            headers, title_id, {"query": query, "variables": variables}, GRAPHQL_URL
-        )
-        title = (data.get("data") or {}).get("title")
-        if not title:
-            raise ParseError(
-                f"Title {title_id} not found in GraphQL response", url=GRAPHQL_URL
-            )
-        if first_title is None:
-            first_title = title
-        conn = extract_connection(title) or {}
-        edges.extend(conn.get("edges") or [])
-        page_info = conn.get("pageInfo") or {}
-        if not page_info.get("hasNextPage"):
-            break
-        next_cursor = page_info.get("endCursor")
-        if not next_cursor or next_cursor == after:
-            break
-        after = next_cursor
-
-    return first_title or {}, edges
 
 
 def get_awards(imdb_id: str, locale: Optional[str] = None) -> List[Award]:
@@ -809,22 +890,18 @@ def get_name(person_id: str, locale: Optional[str] = None) -> Optional[PersonDet
 
 
 @lru_cache(maxsize=128)
-def _get_name_graphql(
-    person_id: str, locale: Optional[str] = None
-) -> Optional[PersonDetail]:
+def _get_name_graphql(person_id: str, locale: Optional[str] = None) -> Optional[PersonDetail]:
     """Fetch person details through IMDb's GraphQL API instead of scraping HTML."""
     person_id, _ = normalize_imdb_id(person_id, locale)
     country = _get_country_code_from_lang_locale(locale)
     headers = {"Content-Type": "application/json", "x-imdb-user-country": country}
-    nm_id = f"nm{person_id}"
-    payload = {"query": NAME_QUERY, "variables": {"id": nm_id}}
+    name_id = f"nm{person_id}"
+    payload = {"query": NAME_QUERY, "variables": {"id": name_id}}
     logger.info("Fetching person %s from GraphQL API", person_id)
-    data = request_graphql_url(headers, nm_id, payload, GRAPHQL_URL)
+    data = request_graphql_url(headers, name_id, payload, GRAPHQL_URL)
     name = (data.get("data") or {}).get("name")
     if not name:
-        raise ParseError(
-            f"Person {nm_id} not found in GraphQL response", url=GRAPHQL_URL
-        )
+        raise ParseError(f"Name {name_id} not found in GraphQL response", url=GRAPHQL_URL)
     return parse_json_person_detail(graphql_name_to_next_data(name))
 
 
@@ -874,15 +951,13 @@ def get_season_episodes(
 
 
 @lru_cache(maxsize=128)
-def _get_season_episodes_graphql(
-    imdb_id: str, season=1, locale: Optional[str] = None
-) -> SeasonEpisodesList:
+def _get_season_episodes_graphql(imdb_id: str, season=1, locale: Optional[str] = None) -> SeasonEpisodesList:
     """Fetch season episodes through IMDb's GraphQL API instead of scraping HTML."""
     imdb_id, _ = normalize_imdb_id(imdb_id, locale)
     country = _get_country_code_from_lang_locale(locale)
     headers = {"Content-Type": "application/json", "x-imdb-user-country": country}
     title_id = f"tt{imdb_id}"
-    logger.info("Fetching episodes for movie %s season %s from GraphQL API", imdb_id, season)
+    logger.info("Fetching episodes for movie %s season %d from GraphQL API", imdb_id, season)
     first_title, edges = _paginate_title_graphql(
         headers=headers,
         query=SEASON_EPISODES_QUERY,
@@ -943,10 +1018,10 @@ def get_all_episodes(imdb_id: str, locale: Optional[str] = None):
 @lru_cache(maxsize=128)
 def _get_all_episodes_graphql(imdb_id: str, locale: Optional[str] = None):
     """Fetch all series episodes through IMDb's GraphQL API instead of scraping HTML."""
-    series_id, _ = normalize_imdb_id(imdb_id, locale)
+    imdb_id, _ = normalize_imdb_id(imdb_id, locale)
     country = _get_country_code_from_lang_locale(locale)
     headers = {"Content-Type": "application/json", "x-imdb-user-country": country}
-    title_id = f"tt{series_id}"
+    title_id = f"tt{imdb_id}"
     logger.info("Fetching bulk episodes for series %s from GraphQL API", imdb_id)
     _, edges = _paginate_title_graphql(
         headers=headers,
@@ -954,6 +1029,7 @@ def _get_all_episodes_graphql(imdb_id: str, locale: Optional[str] = None):
         title_id=title_id,
         base_variables={"id": title_id},
         extract_connection=lambda t: (t.get("episodes") or {}).get("episodes"),
+        max_pages=50,
     )
     episodes = parse_json_bulked_episodes(graphql_all_episodes_to_next_data(edges))
     logger.debug("Fetched %d episodes for series %s", len(episodes), imdb_id)
@@ -1555,9 +1631,9 @@ def _get_extended_title_info(imdb_id, locale=None) -> dict:
 
 @lru_cache(maxsize=128)
 def _get_extended_name_info(
-    person_id,
+    person_id: str,
     locale=None,
-    roles: Optional[List[CreditRole]] = None,
+    roles: Optional[Any] = None,
 ) -> dict:
     """
     Fetch extended person info using IMDb's GraphQL API.
@@ -1694,9 +1770,28 @@ def get_media_gallery(
 
 
 def clear_all_caches() -> None:
-    """Clear all LRU caches in services."""
+    """Clear all in-memory LRU caches across the library.
+
+    Purges the cached responses for both:
+    - HTML/Next.js scraping requests (:func:`request_json_url`)
+    - GraphQL queries (:func:`request_graphql_url`)
+
+    Use this when memory conservation is critical in long-running processes,
+    or after testing cache-sensitive behavior. Note that cache keys incorporate
+    locale segments, so switching locales does not require clearing caches
+    unless you explicitly wish to reclaim memory.
+
+    Examples
+    --------
+    ```python
+    >>> from imdbinfo import clear_all_caches
+    >>> clear_all_caches()
+    ```
+    """
     if hasattr(request_json_url, "cache_clear"):
         request_json_url.cache_clear()
+    if hasattr(request_graphql_url, "cache_clear"):
+        request_graphql_url.cache_clear()
     search_title.cache_clear()
     _get_movie_graphql.cache_clear()
     _get_awards_graphql.cache_clear()
