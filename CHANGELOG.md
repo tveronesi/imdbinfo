@@ -300,6 +300,7 @@
 
 ## v0.16.2
   - fixing method request_json_url for waf
+  - truncate fractional minutes in MovieDetail.duration 
 
 ## v0.17.0
   - **Breaking change**: Remove deprecated `get_episodes()` function. Use `get_season_episodes()` for a specific season or `get_all_episodes()` for all episodes.
