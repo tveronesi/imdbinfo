@@ -14,8 +14,8 @@ print(movie.duration)  # minutes
 print([director.name for director in movie.directors])
 ```
 
-`MovieDetail.duration` is measured in minutes. It can be absent when IMDb
-does not provide a runtime.
+`MovieDetail.duration` is measured in whole minutes, with fractional minutes
+truncated. It can be absent when IMDb does not provide a runtime.
 
 ## Work with series and episodes
 

@@ -297,3 +297,7 @@
 
 ## v0.16.1
   - Fix AWS WAF handling to restore successful requests.
+
+## v0.16.2
+  - fixing method request_json_url for waf
+  - truncate fractional minutes in MovieDetail.duration 

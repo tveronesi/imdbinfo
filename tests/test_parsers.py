@@ -1,5 +1,6 @@
 import json
 import os
+from copy import deepcopy
 from imdbinfo import parsers
 from imdbinfo.models import ParentalGuideList, MediaItem, MediaGallery, Quote, QuoteLine, QuoteCharacter, InterestScore
 
@@ -88,6 +89,16 @@ def test_parse_json_movie():
 
     # Summaries and synopses
     assert any("Thomas A. Anderson" in s for s in movie.summaries)
+
+
+def test_parse_json_movie_truncates_fractional_runtime_minutes():
+    raw_json = load_sample("sample_resource.json")
+    raw_json = deepcopy(raw_json)
+    raw_json["props"]["pageProps"]["aboveTheFoldData"]["runtime"]["seconds"] = 1045
+
+    movie = parsers.parse_json_movie(raw_json)
+
+    assert movie.duration == 17
     assert any("Neo" in s for s in movie.synopses)
 
 

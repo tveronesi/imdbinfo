@@ -342,7 +342,7 @@ def parse_json_movie(raw_json) -> Optional[MovieDetail]:
     data["duration"] = pjmespatch(
         "props.pageProps.aboveTheFoldData.runtime.seconds",
         raw_json,
-        lambda x: x / 60 if x else None,
+        lambda x: x // 60 if x else None,
     )
     data["rating"] = pjmespatch(
         "props.pageProps.mainColumnData.ratingsSummary.aggregateRating", raw_json
