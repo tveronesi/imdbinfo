@@ -203,6 +203,34 @@ for item in results.titles:
     print(f"Original: {item.title} -> Localized: {item.title_localized}")
 ```
 
+### ⚙️ Configuration
+
+`imdbinfo` exposes a small, validated runtime configuration object holding the
+active **locale** and optional **proxy** settings.
+
+Set values in code:
+
+```python
+from imdbinfo import set_locale, get_locale, set_proxy, get_proxy, configure
+
+set_locale("it")                                  # set the locale
+set_proxy("http://proxy.example:8080")            # route all HTTP traffic through a proxy
+
+configure(locale="fr", proxies={"https": "https://proxy.example:8443"})  # set several at once
+print(get_locale(), get_proxy())
+```
+
+Or configure via environment variables / a `.env` file:
+
+```bash
+export IMDBINFO_LOCALE=it
+export IMDBINFO_PROXIES=http://proxy.example:8080
+```
+
+`IMDBINFO_PROXIES` accepts a single URL (applied to `http` and `https`) or a
+JSON object mapping protocols to URLs. Invalid values raise a Pydantic
+`ValidationError`. Call `reset_config()` to restore import-time values.
+
 ---
 
 ### 🧩 More Data & Specialized Endpoints

@@ -45,7 +45,7 @@ def test_get_movie(monkeypatch):
         "runtime": {"seconds": 8160},
     }
 
-    def stub_post(url, *, headers, json):
+    def stub_post(url, *, headers, json, proxies=None):
         assert url == services.GRAPHQL_URL
         assert json["query"] == services.MOVIE_QUERY
         assert json["variables"] == {"id": "tt0133093"}
@@ -85,7 +85,7 @@ def test_get_all_episodes_with_missing_numbers(monkeypatch):
         },
     ]
 
-    def stub_post(url, *, headers, json):
+    def stub_post(url, *, headers, json, proxies=None):
         assert url == services.GRAPHQL_URL
         assert json["query"] == services.ALL_EPISODES_QUERY
         assert json["variables"] == {"id": "tt0815353"}
@@ -224,7 +224,7 @@ def test_get_name(monkeypatch):
         },
     }
 
-    def stub_post(url, *, headers, json):
+    def stub_post(url, *, headers, json, proxies=None):
         assert url == services.GRAPHQL_URL
         assert json["query"] == services.NAME_QUERY
         assert json["variables"] == {"id": "nm0000126"}
@@ -260,7 +260,7 @@ def test_get_name_missing_graphql_name(monkeypatch):
 
 
 def test_get_season_episodes(monkeypatch):
-    def stub_post(url, *, headers, json):
+    def stub_post(url, *, headers, json, proxies=None):
         assert url == services.GRAPHQL_URL
         assert json["query"] == services.SEASON_EPISODES_QUERY
         assert json["variables"] == {"id": "tt1520211", "season": "1"}
@@ -340,7 +340,7 @@ def test_get_season_episodes_missing_graphql_title(monkeypatch):
 def test_get_all_episodes_paginates(monkeypatch):
     calls = []
 
-    def stub_post(url, *, headers, json):
+    def stub_post(url, *, headers, json, proxies=None):
         calls.append(json["variables"])
         if len(calls) == 1:
             assert json["variables"] == {"id": "tt0096697"}
@@ -528,7 +528,7 @@ def test_graphql_request_includes_client_headers(monkeypatch):
     response_data = {"data": {"__typename": "Query"}}
     caller_headers = {"Content-Type": "application/json", "x-imdb-user-country": "US"}
 
-    def stub_post(url, *, headers, json):
+    def stub_post(url, *, headers, json, proxies=None):
         assert url == services.GRAPHQL_URL
         assert json == payload
         assert headers == {

@@ -140,7 +140,7 @@ def test_get_awards_service(monkeypatch):
     }
     calls = []
 
-    def stub_post(url, *, headers, json):
+    def stub_post(url, *, headers, json, proxies=None):
         calls.append((url, headers, json))
         assert url == services.GRAPHQL_URL
         assert json["query"] == services.AWARDS_QUERY

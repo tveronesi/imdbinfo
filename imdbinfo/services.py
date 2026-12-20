@@ -63,6 +63,7 @@ import json
 from lxml import html
 from enum import Enum
 from .locale import _retrieve_url_lang, _get_country_code_from_lang_locale
+from .config import config
 from .cache import register_cache
 from .waf_cache import (
     _UNSET,
@@ -293,26 +294,35 @@ HEADERS = {
 }
 
 
-def _browser_get(url: str, cookies: Optional[Dict] = None) -> Any:
+def _browser_get(
+    url: str, cookies: Optional[Dict] = None, proxies: Optional[Dict] = None
+) -> Any:
     # Only send headers that are consistent with curl_cffi's impersonated
     # fingerprint. Overriding the user-agent / sec-ch-ua headers breaks that
     # match and IMDb answers 405 instead of the WAF challenge.
     return curl_requests.get(
-        url, headers={"accept-language": "en-US,en;q=0.9"}, cookies=cookies, impersonate=IMPERSONATE
+        url,
+        headers={"accept-language": "en-US,en;q=0.9"},
+        cookies=cookies,
+        impersonate=IMPERSONATE,
+        proxies=proxies,
     )
 
 
-def _http_get(url: str, cookies: Optional[Dict] = None) -> Any:
+def _http_get(
+    url: str, cookies: Optional[Dict] = None, proxies: Optional[Dict] = None
+) -> Any:
     # The WAF token is bound to the TLS fingerprint it was issued for, so any
     # request carrying it must use the same impersonated browser client.
     if cookies:
-        return _browser_get(url, cookies)
-    return niquests.get(url, headers=HEADERS)
+        return _browser_get(url, cookies, proxies=proxies)
+    return niquests.get(url, headers=HEADERS, proxies=proxies)
 
 
 def _request_handler(url: str) -> Any:
     waf_cookies = _load_waf_cookies()
-    resp = _http_get(url, waf_cookies)
+    proxies = config.proxies
+    resp = _http_get(url, waf_cookies, proxies=proxies)
     if resp.status_code == 200:
         return resp
     # Non-200: invalidate cached cookies and request fresh ones
@@ -328,11 +338,11 @@ def _request_handler(url: str) -> Any:
             # The plain niquests fingerprint gets a hard 405. Fetch the actual
             # WAF challenge with the impersonated browser before solving it.
             logger.debug("Fetching WAF challenge through browser client for %s", url)
-            challenge_text = _browser_get(url).text
+            challenge_text = _browser_get(url, proxies=proxies).text
         waf_cookies = _get_cookies(challenge_text, USER_AGENT)
         _save_waf_cookies(waf_cookies)
         logger.debug("WAF cookies refreshed — retrying %s", url)
-        resp = _http_get(url, waf_cookies)
+        resp = _http_get(url, waf_cookies, proxies=proxies)
         if resp.status_code != 200:
             logger.warning(
                 "Request still non-200 (%s) after WAF cookie refresh for %s — "
@@ -356,7 +366,7 @@ def _request_graphql_http(headers, search_term, payload, url) -> Any:
         "x-imdb-client-name": "imdb-web-next",
         **headers,
     }
-    resp = niquests.post(url, headers=headers, json=payload)
+    resp = niquests.post(url, headers=headers, json=payload, proxies=config.proxies)
     if resp.status_code != 200:
         logger.error("GraphQL request failed: %s", resp.status_code)
         raise GraphQLError(

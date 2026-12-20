@@ -1,0 +1,96 @@
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+
+from imdbinfo import services
+from imdbinfo.config import Settings, config, configure, reset_config
+from imdbinfo.helpers import get_locale, get_proxy, set_locale, set_proxy
+from imdbinfo.locale import _get_country_code_from_lang_locale
+
+
+def test_settings_defaults():
+    settings = Settings(_env_file=None)
+    assert settings.locale == "en"
+    assert settings.proxies is None
+
+
+def test_configure_and_assignment_update_runtime_values():
+    configure(locale="fr", proxies="http://proxy.example:8080")
+    assert config.locale == "fr"
+    assert config.proxies == {
+        "http": "http://proxy.example:8080",
+        "https": "http://proxy.example:8080",
+    }
+
+    config.proxies = {"https": "https://proxy.example:8443"}
+    assert config.proxies == {"https": "https://proxy.example:8443"}
+
+
+def test_locale_helpers_use_central_configuration():
+    set_locale(" IT ")
+    assert get_locale() == "it"
+    assert _get_country_code_from_lang_locale() == "IT"
+
+
+def test_proxy_helpers_share_the_central_configuration():
+    set_proxy("http://proxy.example:8080")
+    assert get_proxy() == config.proxies
+    assert get_proxy()["https"] == "http://proxy.example:8080"
+
+    set_proxy(None)
+    assert config.proxies is None
+
+
+def test_http_transports_receive_configured_proxy(monkeypatch):
+    proxies = {"https": "http://proxy.example:8080"}
+    config.proxies = proxies
+    received = {}
+
+    def fake_post(url, headers, json, proxies=None):
+        received.update(proxies=proxies)
+        return SimpleNamespace(status_code=200, json=dict)
+
+    monkeypatch.setattr(services.niquests, "post", fake_post, raising=False)
+
+    services._request_graphql_url({}, "term", {"query": "{}"}, "https://example.test")
+
+    assert received["proxies"] == proxies
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("locale", "unsupported"),
+        ("proxies", 123),
+        ("proxies", "not-a-url"),
+    ],
+)
+def test_settings_assignment_rejects_invalid_values(field, value):
+    with pytest.raises(ValidationError):
+        setattr(config, field, value)
+
+
+def test_environment_variables_are_loaded_and_proxy_url_is_normalized(monkeypatch):
+    monkeypatch.setenv("IMDBINFO_LOCALE", " IT ")
+    monkeypatch.setenv("IMDBINFO_PROXIES", "http://proxy.example:8080")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.locale == "it"
+    assert settings.proxies == {
+        "http": "http://proxy.example:8080",
+        "https": "http://proxy.example:8080",
+    }
+
+
+def test_reset_config_restores_import_time_values():
+    reset_config()
+    initial_locale = config.locale
+    initial_proxies = config.proxies
+    configure(locale="it", proxies="http://proxy.example:8080")
+
+    reset_config()
+
+    assert config.locale == initial_locale
+    assert config.proxies == initial_proxies

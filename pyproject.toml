@@ -17,6 +17,7 @@ dependencies = [
     "curl_cffi",
     "lxml",
     "pydantic",
+    "pydantic-settings",
     "jmespath",
     "imdbinfo-aws"
 ]

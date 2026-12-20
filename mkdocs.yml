@@ -56,11 +56,13 @@ nav:
       - People and filmography: guides/people-and-filmography.md
       - Extended title data: guides/extended-title-data.md
       - Locales and caching: guides/locales-and-caching.md
+      - Configuration: guides/configuration.md
       - Errors and reliability: guides/errors.md
   - API reference:
       - Overview: api/index.md
       - Services: api/services.md
       - Models: api/models.md
       - Locale: api/locale.md
+      - Configuration: api/config.md
       - Exceptions: api/exceptions.md
   - Changelog: changelog.md

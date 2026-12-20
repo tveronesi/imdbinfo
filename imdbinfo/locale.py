@@ -49,6 +49,7 @@ Examples
 import logging
 
 from .cache import clear_all_caches as _clear_services_cache
+from .config import config, validate_locale
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,6 @@ LOCALE_TO_COUNTRY_CODE = {
     "es-es": "ES",
 }
 DEFAULT_LOCALE = "en"
-_configured_locale = None
 
 
 def set_locale(locale: str, clear_cache: bool = False):
@@ -104,7 +104,6 @@ def set_locale(locale: str, clear_cache: bool = False):
     >>> movie = get_movie("tt0133093")
     ```
     """
-    global _configured_locale
     # accept only a single supported locale string
     if not isinstance(locale, str):
         logger.warning(
@@ -112,24 +111,24 @@ def set_locale(locale: str, clear_cache: bool = False):
             locale,
             DEFAULT_LOCALE,
         )
-        _configured_locale = DEFAULT_LOCALE
+        config.locale = DEFAULT_LOCALE
         if clear_cache:
             _clear_services_cache()
         return
 
-    l = locale.strip()
+    l = locale.strip().lower()
     if l not in SUPPORTED_LOCALES:
         logger.warning(
             "Locale '%s' is not supported. Falling back to default '%s'.",
             l,
             DEFAULT_LOCALE,
         )
-        _configured_locale = DEFAULT_LOCALE
+        config.locale = DEFAULT_LOCALE
         if clear_cache:
             _clear_services_cache()
         return
 
-    _configured_locale = l
+    config.locale = validate_locale(l)
     if clear_cache:
         _clear_services_cache()
 
@@ -176,7 +175,7 @@ def get_locale():
     'it'
     ```
     """
-    lcl = _configured_locale or DEFAULT_LOCALE
+    lcl = config.locale or DEFAULT_LOCALE
     lcl = _normalize_locale(lcl)
     return "" if lcl == DEFAULT_LOCALE else lcl
 
@@ -198,7 +197,7 @@ def _retrieve_url_lang(locale=None):
         Empty string for English (``"en"``), or the locale code for other locales.
         Returns ``""`` by default; used as a path component in URLs (e.g., ``/en/`` vs. ``/it/``).
     """
-    lcl = locale or _configured_locale or DEFAULT_LOCALE
+    lcl = locale or config.locale or DEFAULT_LOCALE
     lcl = _normalize_locale(lcl)
     return "" if lcl == DEFAULT_LOCALE else lcl
 
@@ -220,6 +219,6 @@ def _get_country_code_from_lang_locale(locale=None):
         The ISO country code (e.g., ``"EN"``, ``"IT"``, ``"FR"``). Returns ``"EN"``
         if the locale is invalid or not found in the mapping.
     """
-    lcl = locale or _configured_locale or DEFAULT_LOCALE
+    lcl = locale or config.locale or DEFAULT_LOCALE
     lcl = _normalize_locale(lcl)
     return LOCALE_TO_COUNTRY_CODE.get(lcl, LOCALE_TO_COUNTRY_CODE[DEFAULT_LOCALE])

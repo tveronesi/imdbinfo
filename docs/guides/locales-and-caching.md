@@ -20,6 +20,10 @@ locale-specific title when it is available. Supported values are `en`, `fr-ca`,
 `fr`, `hi`, `de`, `it`, `es`, `pt`, and `es-es`. Invalid values fall back to
 English.
 
+The locale is stored in the shared configuration object and can also be set via
+the `IMDBINFO_LOCALE` environment variable. See [Configuration](configuration.md)
+for details, including proxy settings.
+
 ## Caching & multi-locale retention
 
 HTTP responses and extended GraphQL queries are cached with an in-memory LRU cache
