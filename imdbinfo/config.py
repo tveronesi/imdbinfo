@@ -6,6 +6,7 @@ and overridden in code via :func:`configure`.
 """
 
 import json
+import threading
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -31,6 +32,14 @@ def _validate_proxy_url(url: str) -> None:
         raise ValueError(f"invalid proxy URL: {url!r}") from exc
 
 
+def _validate_proxy_mapping(value: dict) -> dict[str, str]:
+    for protocol, url in value.items():
+        if not isinstance(protocol, str) or not isinstance(url, str):
+            raise ValueError("proxy protocols and URLs must be strings")
+        _validate_proxy_url(url)
+    return value
+
+
 class Settings(BaseSettings):
     """Runtime settings loaded from environment and overridable in code."""
 
@@ -43,7 +52,7 @@ class Settings(BaseSettings):
     )
 
     locale: SupportedLocale = "en"
-    proxies: dict[str, str] | None = None
+    proxies: dict[str, str] | list[str | dict[str, str]] | None = None
 
     @field_validator("locale", mode="before")
     @classmethod
@@ -59,31 +68,73 @@ class Settings(BaseSettings):
             return None
         if isinstance(value, str):
             value = value.strip()
-            if value.startswith("{"):
+            if value.startswith(("{", "[")):
                 try:
                     value = json.loads(value)
                 except json.JSONDecodeError as exc:
-                    raise ValueError("proxies must be a URL or a JSON object") from exc
+                    raise ValueError(
+                        "proxies must be a URL, a JSON object, or a JSON array"
+                    ) from exc
             else:
                 _validate_proxy_url(value)
                 return {"http": value, "https": value}
-        if not isinstance(value, dict):
-            raise ValueError("proxies must be a URL or a mapping of protocols to URLs")
-        for protocol, url in value.items():
-            if not isinstance(protocol, str) or not isinstance(url, str):
-                raise ValueError("proxy protocols and URLs must be strings")
-            _validate_proxy_url(url)
-        return value
+        if isinstance(value, dict):
+            return _validate_proxy_mapping(value)
+        if isinstance(value, list):
+            if not value:
+                raise ValueError("proxies list must not be empty")
+            normalized = []
+            for item in value:
+                if isinstance(item, str):
+                    _validate_proxy_url(item)
+                    normalized.append(item)
+                elif isinstance(item, dict):
+                    normalized.append(_validate_proxy_mapping(item))
+                else:
+                    raise ValueError(
+                        "each proxy must be a URL or a mapping of protocols to URLs"
+                    )
+            return normalized
+        raise ValueError(
+            "proxies must be a URL, a mapping of protocols to URLs, or a list of proxies"
+        )
 
 
 config = Settings()
 _INITIAL_VALUES = config.model_dump()
 
+_proxy_lock = threading.Lock()
+_proxy_index = 0
+_last_proxies_ref: object = None
+
+
+def next_proxy() -> dict[str, str] | None:
+    """Return the proxy mapping to use for the next HTTP request.
+
+    A single mapping is returned unchanged. A list of proxies is rotated
+    round-robin, one entry per request.
+    """
+    proxies = config.proxies
+    if proxies is None:
+        return None
+    if isinstance(proxies, dict):
+        return proxies
+    global _proxy_index, _last_proxies_ref
+    with _proxy_lock:
+        if proxies is not _last_proxies_ref:
+            _last_proxies_ref = proxies
+            _proxy_index = 0
+        entry = proxies[_proxy_index % len(proxies)]
+        _proxy_index += 1
+    if isinstance(entry, str):
+        return {"http": entry, "https": entry}
+    return entry
+
 
 def configure(
     *,
     locale: SupportedLocale | None = None,
-    proxies: dict[str, str] | str | None = ...,
+    proxies: dict[str, str] | list[str | dict[str, str]] | str | None = ...,
 ) -> Settings:
     """Update selected settings and return the shared settings object."""
     if locale is not None:

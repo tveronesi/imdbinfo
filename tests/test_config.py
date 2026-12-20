@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from imdbinfo import services
-from imdbinfo.config import Settings, config, configure, reset_config
+from imdbinfo.config import Settings, config, configure, next_proxy, reset_config
 from imdbinfo.helpers import get_locale, get_proxy, set_locale, set_proxy
 from imdbinfo.locale import _get_country_code_from_lang_locale
 
@@ -82,6 +82,94 @@ def test_environment_variables_are_loaded_and_proxy_url_is_normalized(monkeypatc
         "http": "http://proxy.example:8080",
         "https": "http://proxy.example:8080",
     }
+
+
+def test_multiple_proxies_are_accepted_and_rotated_round_robin():
+    configure(proxies=["http://proxy1.example:8080", "http://proxy2.example:8080"])
+    assert config.proxies == [
+        "http://proxy1.example:8080",
+        "http://proxy2.example:8080",
+    ]
+
+    assert next_proxy() == {
+        "http": "http://proxy1.example:8080",
+        "https": "http://proxy1.example:8080",
+    }
+    assert next_proxy() == {
+        "http": "http://proxy2.example:8080",
+        "https": "http://proxy2.example:8080",
+    }
+    assert next_proxy() == {
+        "http": "http://proxy1.example:8080",
+        "https": "http://proxy1.example:8080",
+    }
+    reset_config()
+
+
+def test_multiple_proxies_can_mix_urls_and_protocol_mappings():
+    configure(
+        proxies=[
+            "socks5://proxy1.example:1080",
+            {"http": "http://proxy2.example:8080", "https": "https://proxy2.example:8443"},
+        ]
+    )
+    assert next_proxy() == {
+        "http": "socks5://proxy1.example:1080",
+        "https": "socks5://proxy1.example:1080",
+    }
+    assert next_proxy() == {
+        "http": "http://proxy2.example:8080",
+        "https": "https://proxy2.example:8443",
+    }
+    reset_config()
+
+
+def test_environment_variables_load_json_proxy_list(monkeypatch):
+    monkeypatch.setenv(
+        "IMDBINFO_PROXIES",
+        '["http://proxy1.example:8080", "http://proxy2.example:8080"]',
+    )
+
+    settings = Settings(_env_file=None)
+
+    assert settings.proxies == [
+        "http://proxy1.example:8080",
+        "http://proxy2.example:8080",
+    ]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [],
+        ["not-a-url"],
+        [123],
+        {"http": "not-a-url"},
+    ],
+)
+def test_invalid_proxy_lists_are_rejected(value):
+    with pytest.raises(ValidationError):
+        config.proxies = value
+
+
+def test_graphql_transport_rotates_configured_proxies(monkeypatch):
+    configure(proxies=["http://proxy1.example:8080", "http://proxy2.example:8080"])
+    received = []
+
+    def fake_post(url, headers, json, proxies=None):
+        received.append(proxies)
+        return SimpleNamespace(status_code=200, json=dict)
+
+    monkeypatch.setattr(services.niquests, "post", fake_post, raising=False)
+
+    services._request_graphql_url({}, "term1", {"query": "{}"}, "https://example.test")
+    services._request_graphql_url({}, "term2", {"query": "{}"}, "https://example.test")
+
+    assert received == [
+        {"http": "http://proxy1.example:8080", "https": "http://proxy1.example:8080"},
+        {"http": "http://proxy2.example:8080", "https": "http://proxy2.example:8080"},
+    ]
+    reset_config()
 
 
 def test_reset_config_restores_import_time_values():

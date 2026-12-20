@@ -63,7 +63,7 @@ import json
 from lxml import html
 from enum import Enum
 from .locale import _retrieve_url_lang, _get_country_code_from_lang_locale
-from .config import config
+from .config import config, next_proxy
 from .cache import register_cache
 from .waf_cache import (
     _UNSET,
@@ -321,7 +321,7 @@ def _http_get(
 
 def _request_handler(url: str) -> Any:
     waf_cookies = _load_waf_cookies()
-    proxies = config.proxies
+    proxies = next_proxy()
     resp = _http_get(url, waf_cookies, proxies=proxies)
     if resp.status_code == 200:
         return resp
@@ -366,7 +366,7 @@ def _request_graphql_http(headers, search_term, payload, url) -> Any:
         "x-imdb-client-name": "imdb-web-next",
         **headers,
     }
-    resp = niquests.post(url, headers=headers, json=payload, proxies=config.proxies)
+    resp = niquests.post(url, headers=headers, json=payload, proxies=next_proxy())
     if resp.status_code != 200:
         logger.error("GraphQL request failed: %s", resp.status_code)
         raise GraphQLError(
