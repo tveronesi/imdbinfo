@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from imdbinfo import services
+from imdbinfo import services, transport
 from imdbinfo.config import Settings, config, configure, next_proxy, reset_config
 from imdbinfo.helpers import get_locale, get_proxy, set_locale, set_proxy
 from imdbinfo.locale import _get_country_code_from_lang_locale
@@ -51,7 +51,7 @@ def test_http_transports_receive_configured_proxy(monkeypatch):
         received.update(proxies=proxies)
         return SimpleNamespace(status_code=200, json=dict)
 
-    monkeypatch.setattr(services.niquests, "post", fake_post, raising=False)
+    monkeypatch.setattr(transport.niquests, "post", fake_post, raising=False)
 
     services._request_graphql_url({}, "term", {"query": "{}"}, "https://example.test")
 
@@ -160,7 +160,7 @@ def test_graphql_transport_rotates_configured_proxies(monkeypatch):
         received.append(proxies)
         return SimpleNamespace(status_code=200, json=dict)
 
-    monkeypatch.setattr(services.niquests, "post", fake_post, raising=False)
+    monkeypatch.setattr(transport.niquests, "post", fake_post, raising=False)
 
     services._request_graphql_url({}, "term1", {"query": "{}"}, "https://example.test")
     services._request_graphql_url({}, "term2", {"query": "{}"}, "https://example.test")

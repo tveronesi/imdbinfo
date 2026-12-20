@@ -5,7 +5,7 @@ import re
 import pytest
 
 import imdbinfo
-from imdbinfo import CreditRole, get_filmography, services
+from imdbinfo import CreditRole, get_filmography, services, transport
 from imdbinfo.locale import set_locale
 from imdbinfo.exceptions import GraphQLError
 
@@ -36,7 +36,7 @@ def graphql_requests(monkeypatch):
         ]
         return {"data": {"name": {"credits": {"edges": edges}}}}
 
-    monkeypatch.setattr(services, "_request_graphql_http", request)
+    monkeypatch.setattr(transport, "_request_graphql_http", request)
     yield requests
     services._request_graphql_url.cache_clear()
 
@@ -231,6 +231,6 @@ def test_filmography_graphql_errors_propagate(monkeypatch):
     def fail(*args):
         raise GraphQLError("GraphQL failure", url=args[3], query_term=args[1])
 
-    monkeypatch.setattr(services, "_request_graphql_http", fail)
+    monkeypatch.setattr(transport, "_request_graphql_http", fail)
     with pytest.raises(GraphQLError, match="GraphQL failure"):
         get_filmography("nm0000206", roles=[CreditRole.ACTOR])

@@ -2,7 +2,7 @@ import os
 import json
 from types import SimpleNamespace
 
-from imdbinfo import services, clear_all_caches
+from imdbinfo import services, transport, clear_all_caches
 
 SAMPLE_DIR = os.path.join(os.path.dirname(__file__), "sample_json_source")
 
@@ -51,7 +51,7 @@ def test_get_movie(monkeypatch):
         assert json["variables"] == {"id": "tt0133093"}
         return SimpleNamespace(status_code=200, json=lambda: {"data": {"title": title}})
 
-    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    monkeypatch.setattr(transport.niquests, "post", stub_post, raising=False)
     clear_all_caches()
     movie = services.get_movie("133093")
     assert movie.imdbId == "tt0133093"
@@ -108,7 +108,7 @@ def test_get_all_episodes_with_missing_numbers(monkeypatch):
         )
 
     clear_all_caches()
-    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    monkeypatch.setattr(transport.niquests, "post", stub_post, raising=False)
     episodes = services.get_all_episodes("tt0815353")
     assert len(episodes) == 2
     assert (episodes[0].season_number, episodes[0].episode_number) == (None, None)
@@ -123,7 +123,7 @@ def test_search_title(monkeypatch):
     # Use POST mock for GraphQL-style search responses
     # allow setting 'post' even if the niquests stub doesn't define it by default
     monkeypatch.setattr(
-        services.niquests,
+        transport.niquests,
         "post",
         mock_post_factory("sample_search.json"),
         raising=False,
@@ -135,7 +135,7 @@ def test_search_title(monkeypatch):
 
 def test_search_title_includes_rating(monkeypatch):
     monkeypatch.setattr(
-        services.niquests,
+        transport.niquests,
         "post",
         mock_post_factory("sample_search.json"),
         raising=False,
@@ -232,7 +232,7 @@ def test_get_name(monkeypatch):
             status_code=200, json=lambda: {"data": {"name": name_payload}}
         )
 
-    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    monkeypatch.setattr(transport.niquests, "post", stub_post, raising=False)
     clear_all_caches()
     person = services.get_name("nm0000126")
     assert person.name == "Kevin Costner"
@@ -245,7 +245,7 @@ def test_get_name(monkeypatch):
 
 def test_get_name_missing_graphql_name(monkeypatch):
     monkeypatch.setattr(
-        services.niquests,
+        transport.niquests,
         "post",
         lambda *args, **kwargs: SimpleNamespace(
             status_code=200, json=lambda: {"data": {"name": None}}
@@ -308,7 +308,7 @@ def test_get_season_episodes(monkeypatch):
             },
         )
 
-    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    monkeypatch.setattr(transport.niquests, "post", stub_post, raising=False)
     clear_all_caches()
     res = services.get_season_episodes("tt1520211", season=1)
     assert res.series_imdbId == "tt1520211"
@@ -323,7 +323,7 @@ def test_get_season_episodes(monkeypatch):
 
 def test_get_season_episodes_missing_graphql_title(monkeypatch):
     monkeypatch.setattr(
-        services.niquests,
+        transport.niquests,
         "post",
         lambda *args, **kwargs: SimpleNamespace(
             status_code=200, json=lambda: {"data": {"title": None}}
@@ -396,7 +396,7 @@ def test_get_all_episodes_paginates(monkeypatch):
             },
         )
 
-    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    monkeypatch.setattr(transport.niquests, "post", stub_post, raising=False)
     clear_all_caches()
     eps = services.get_all_episodes("tt0096697")
     assert len(calls) == 2
@@ -427,7 +427,7 @@ def _make_get_stub(status_code: int, text: str = "", content: bytes = b""):
 
 
 def test_http_error_raised_on_non_200(monkeypatch):
-    monkeypatch.setattr(services.niquests, "get", _make_get_stub(404, text="not found"))
+    monkeypatch.setattr(transport.niquests, "get", _make_get_stub(404, text="not found"))
     with pytest.raises(HTTPError) as exc_info:
         clear_all_caches()
         services._request_json_url("https://www.imdb.com/title/tt9999999/reference")
@@ -439,7 +439,7 @@ def test_http_error_raised_on_non_200(monkeypatch):
 
 def test_waf_error_raised_on_202(monkeypatch):
     monkeypatch.setattr(
-        services.niquests, "get", _make_get_stub(202, text="waf challenge")
+        transport.niquests, "get", _make_get_stub(202, text="waf challenge")
     )
     with pytest.raises(WAFError) as exc_info:
         clear_all_caches()
@@ -462,7 +462,7 @@ def test_waf_error_is_subclass_of_http_error():
 def test_parse_error_raised_when_no_next_data(monkeypatch):
     # Return a 200 response whose HTML has no __NEXT_DATA__ script tag
     monkeypatch.setattr(
-        services.niquests,
+        transport.niquests,
         "get",
         _make_get_stub(200, content=b"<html><body>nothing here</body></html>"),
     )
@@ -479,7 +479,7 @@ def test_get_movie_graphql_http_error(monkeypatch, status_code):
     def stub_post(*args, **kwargs):
         return SimpleNamespace(status_code=status_code, text="request failed")
 
-    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    monkeypatch.setattr(transport.niquests, "post", stub_post, raising=False)
     clear_all_caches()
     with pytest.raises(GraphQLError) as exc_info:
         services.get_movie("tt9999999")
@@ -493,7 +493,7 @@ def test_get_movie_graphql_http_error(monkeypatch, status_code):
 def test_get_movie_graphql_errors_payload(monkeypatch):
     errors = [{"message": "title query failed"}]
     monkeypatch.setattr(
-        services.niquests,
+        transport.niquests,
         "post",
         lambda *args, **kwargs: SimpleNamespace(
             status_code=200, json=lambda: {"errors": errors}
@@ -509,7 +509,7 @@ def test_get_movie_graphql_errors_payload(monkeypatch):
 
 def test_get_movie_missing_graphql_title(monkeypatch):
     monkeypatch.setattr(
-        services.niquests,
+        transport.niquests,
         "post",
         lambda *args, **kwargs: SimpleNamespace(
             status_code=200, json=lambda: {"data": {"title": None}}
@@ -538,7 +538,7 @@ def test_graphql_request_includes_client_headers(monkeypatch):
         }
         return SimpleNamespace(status_code=200, json=lambda: response_data)
 
-    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    monkeypatch.setattr(transport.niquests, "post", stub_post, raising=False)
     assert services._request_graphql_url(
         caller_headers, "test", payload, services.GRAPHQL_URL
     ) == response_data
@@ -554,7 +554,7 @@ def test_graphql_error_raised_on_non_200_post(monkeypatch):
             status_code=503, text="service unavailable", json=lambda: {}
         )
 
-    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    monkeypatch.setattr(transport.niquests, "post", stub_post, raising=False)
     with pytest.raises(GraphQLError) as exc_info:
         clear_all_caches()
         services.search_title("matrix_test_error")
@@ -576,7 +576,7 @@ def test_graphql_error_raised_on_errors_payload(monkeypatch):
             json=lambda: payload,
         )
 
-    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    monkeypatch.setattr(transport.niquests, "post", stub_post, raising=False)
     with pytest.raises(GraphQLError) as exc_info:
         clear_all_caches()
         services.search_title("matrix_test_gql_err")
@@ -628,7 +628,7 @@ def test_parse_error_metadata():
 
 def test_get_media_gallery(monkeypatch):
     monkeypatch.setattr(
-        services.niquests,
+        transport.niquests,
         "post",
         mock_post_factory("sample_media_gallery.json"),
         raising=False,
@@ -660,7 +660,7 @@ def test_get_media_gallery_caches(monkeypatch):
             json=lambda: json.loads(json_text),
         )
 
-    monkeypatch.setattr(services.niquests, "post", counting_post, raising=False)
+    monkeypatch.setattr(transport.niquests, "post", counting_post, raising=False)
     clear_all_caches()
 
     g1 = services.get_media_gallery("tt0133093")
@@ -678,7 +678,7 @@ def test_request_json_url_caches(monkeypatch):
             content = b'<html><script id="__NEXT_DATA__">{"title": "Matrix"}</script></html>'
         return FakeResp()
 
-    monkeypatch.setattr(services, "_request_handler", fake_handler)
+    monkeypatch.setattr(transport, "_request_handler", fake_handler)
     clear_all_caches()
     url = "https://www.imdb.com/title/tt0133093/reference"
 
@@ -707,7 +707,7 @@ def test_get_movie_html(monkeypatch):
         seen_urls.append(url)
         return mock_get_factory("sample_resource.json")(url)
 
-    monkeypatch.setattr(services.niquests, "get", stub_get)
+    monkeypatch.setattr(transport.niquests, "get", stub_get)
     clear_all_caches()
 
     movie = services._get_movie_html("tt0133093")
@@ -728,7 +728,7 @@ def test_get_movie_html_normalizes_id_and_locale(monkeypatch):
         seen_urls.append(url)
         return mock_get_factory("sample_resource.json")(url)
 
-    monkeypatch.setattr(services.niquests, "get", stub_get)
+    monkeypatch.setattr(transport.niquests, "get", stub_get)
     clear_all_caches()
     set_locale("it")
     try:
@@ -746,7 +746,7 @@ def test_get_awards_html(monkeypatch):
         seen_urls.append(url)
         return mock_get_factory("sample_awards.json")(url)
 
-    monkeypatch.setattr(services.niquests, "get", stub_get)
+    monkeypatch.setattr(transport.niquests, "get", stub_get)
     clear_all_caches()
 
     awards = services._get_awards_html("tt0034583")
@@ -763,7 +763,7 @@ def test_get_name_html(monkeypatch):
         seen_urls.append(url)
         return mock_get_factory("sample_person.json")(url)
 
-    monkeypatch.setattr(services.niquests, "get", stub_get)
+    monkeypatch.setattr(transport.niquests, "get", stub_get)
     clear_all_caches()
 
     person = services._get_name_html("nm0000126")
@@ -822,7 +822,7 @@ def test_get_all_episodes_html(monkeypatch):
         seen_urls.append(url)
         return SimpleNamespace(status_code=200, content=html)
 
-    monkeypatch.setattr(services.niquests, "get", stub_get)
+    monkeypatch.setattr(transport.niquests, "get", stub_get)
     clear_all_caches()
 
     episodes = services._get_all_episodes_html("tt0815353")

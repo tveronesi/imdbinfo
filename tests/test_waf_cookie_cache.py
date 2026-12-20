@@ -1,4 +1,4 @@
-"""Tests for the WAF cookie in-memory + on-disk cache in services.py.
+"""Tests for the WAF cookie in-memory + on-disk cache and transport WAF handling.
 
 Covered behaviours
 ──────────────────
@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from imdbinfo import services, waf_cache
+from imdbinfo import transport, waf_cache
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -49,7 +49,7 @@ def test_load_reads_disk_on_first_call(monkeypatch, tmp_path):
     cookie_file.write_text(json.dumps({"aws-waf-token": "abc123"}), encoding="utf-8")
     _reset_cookie_state(monkeypatch, cookie_file)
 
-    result = services._load_waf_cookies()
+    result = waf_cache._load_waf_cookies()
 
     assert result == {"aws-waf-token": "abc123"}
     # In-memory cache is now populated (no longer _UNSET)
@@ -64,7 +64,7 @@ def test_load_uses_memory_on_subsequent_calls(monkeypatch, tmp_path):
     monkeypatch.setattr(waf_cache, "_waf_cookies", {"aws-waf-token": "from-memory"})
     cookie_file.write_text(json.dumps({"aws-waf-token": "from-disk"}), encoding="utf-8")
 
-    result = services._load_waf_cookies()
+    result = waf_cache._load_waf_cookies()
 
     # Must return the in-memory value, not the disk value
     assert result == {"aws-waf-token": "from-memory"}
@@ -75,7 +75,7 @@ def test_load_returns_none_when_no_file(monkeypatch, tmp_path):
     cookie_file = tmp_path / "waf_cookies.json"  # does not exist
     _reset_cookie_state(monkeypatch, cookie_file)
 
-    result = services._load_waf_cookies()
+    result = waf_cache._load_waf_cookies()
 
     assert result is None
     assert waf_cache._waf_cookies is None
@@ -90,7 +90,7 @@ def test_save_updates_memory_and_disk(monkeypatch, tmp_path):
     _reset_cookie_state(monkeypatch, cookie_file)
     new_cookies = {"aws-waf-token": "new-token"}
 
-    services._save_waf_cookies(new_cookies)
+    waf_cache._save_waf_cookies(new_cookies)
 
     assert waf_cache._waf_cookies == new_cookies
     assert cookie_file.exists()
@@ -107,7 +107,7 @@ def test_delete_clears_memory_and_removes_file(monkeypatch, tmp_path):
     monkeypatch.setattr(waf_cache, "_WAF_COOKIE_FILE", cookie_file)
     monkeypatch.setattr(waf_cache, "_waf_cookies", {"aws-waf-token": "stale"})
 
-    services._delete_waf_cookie_file()
+    waf_cache._delete_waf_cookie_file()
 
     assert waf_cache._waf_cookies is None
     assert not cookie_file.exists()
@@ -129,9 +129,9 @@ def test_request_handler_sends_cached_cookies_on_200(monkeypatch, tmp_path):
         received_cookies.update(cookies or {})
         return _make_response(200)
 
-    monkeypatch.setattr(services, "_http_get", stub_get)
+    monkeypatch.setattr(transport, "_http_get", stub_get)
 
-    resp = services._request_handler("https://www.imdb.com/title/tt0133093/reference")
+    resp = transport._request_handler("https://www.imdb.com/title/tt0133093/reference")
 
     assert resp.status_code == 200
     assert received_cookies == cached
@@ -154,10 +154,10 @@ def test_request_handler_refreshes_cookies_on_non_200(monkeypatch, tmp_path):
             return _make_response(403, text="forbidden")
         return _make_response(200)
 
-    monkeypatch.setattr(services, "_http_get", stub_get)
-    monkeypatch.setattr(services, "_get_cookies", lambda text, ua: fresh_cookies)
+    monkeypatch.setattr(transport, "_http_get", stub_get)
+    monkeypatch.setattr(transport, "_get_cookies", lambda text, ua: fresh_cookies)
 
-    resp = services._request_handler("https://www.imdb.com/title/tt0133093/reference")
+    resp = transport._request_handler("https://www.imdb.com/title/tt0133093/reference")
 
     assert resp.status_code == 200
     assert call_count["n"] == 2  # initial request + retry
@@ -173,15 +173,15 @@ def test_request_handler_clears_cookies_when_retry_also_fails(monkeypatch, tmp_p
     monkeypatch.setattr(waf_cache, "_waf_cookies", {"aws-waf-token": "old-token"})
 
     monkeypatch.setattr(
-        services,
+        transport,
         "_http_get",
         lambda *a, **kw: _make_response(403, text="still blocked"),
     )
     monkeypatch.setattr(
-        services, "_get_cookies", lambda text, ua: {"aws-waf-token": "attempted-token"}
+        transport, "_get_cookies", lambda text, ua: {"aws-waf-token": "attempted-token"}
     )
 
-    resp = services._request_handler("https://www.imdb.com/title/tt0133093/reference")
+    resp = transport._request_handler("https://www.imdb.com/title/tt0133093/reference")
 
     assert resp.status_code == 403
     assert waf_cache._waf_cookies is None
