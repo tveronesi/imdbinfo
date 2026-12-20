@@ -60,7 +60,7 @@ import logging
 import json
 from enum import Enum
 from .locale import _retrieve_url_lang, _get_country_code_from_lang_locale
-from .exceptions import GraphQLError, ParseError
+from .exceptions import ParseError
 from .transport import (
     GRAPHQL_URL,
     _paginate_title_graphql,
