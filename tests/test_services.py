@@ -695,3 +695,144 @@ def test_request_json_url_caches(monkeypatch):
     clear_all_caches()
     data3 = services._request_json_url(url)
     assert len(calls) == 2
+
+
+# ── HTML fetching paths ──────────────────────────────────────────────────────
+
+
+def test_get_movie_html(monkeypatch):
+    seen_urls = []
+
+    def stub_get(url, **kwargs):
+        seen_urls.append(url)
+        return mock_get_factory("sample_resource.json")(url)
+
+    monkeypatch.setattr(services.niquests, "get", stub_get)
+    clear_all_caches()
+
+    movie = services._get_movie_html("tt0133093")
+
+    assert movie is not None
+    assert movie.imdbId == "tt0133093"
+    assert movie.title == "The Matrix"
+    assert movie.duration == 136
+    assert seen_urls == ["https://www.imdb.com//title/tt0133093/reference"]
+
+
+def test_get_movie_html_normalizes_id_and_locale(monkeypatch):
+    from imdbinfo.locale import set_locale
+
+    seen_urls = []
+
+    def stub_get(url, **kwargs):
+        seen_urls.append(url)
+        return mock_get_factory("sample_resource.json")(url)
+
+    monkeypatch.setattr(services.niquests, "get", stub_get)
+    clear_all_caches()
+    set_locale("it")
+    try:
+        services._get_movie_html("133093")
+    finally:
+        set_locale("en")
+
+    assert seen_urls == ["https://www.imdb.com/it/title/tt0133093/reference"]
+
+
+def test_get_awards_html(monkeypatch):
+    seen_urls = []
+
+    def stub_get(url, **kwargs):
+        seen_urls.append(url)
+        return mock_get_factory("sample_awards.json")(url)
+
+    monkeypatch.setattr(services.niquests, "get", stub_get)
+    clear_all_caches()
+
+    awards = services._get_awards_html("tt0034583")
+
+    assert len(awards) == 27
+    assert awards[0].event == "Academy Awards, USA"
+    assert seen_urls == ["https://www.imdb.com//title/tt0034583/awards/"]
+
+
+def test_get_name_html(monkeypatch):
+    seen_urls = []
+
+    def stub_get(url, **kwargs):
+        seen_urls.append(url)
+        return mock_get_factory("sample_person.json")(url)
+
+    monkeypatch.setattr(services.niquests, "get", stub_get)
+    clear_all_caches()
+
+    person = services._get_name_html("nm0000126")
+
+    assert person is not None
+    assert person.imdbId == "nm0000126"
+    assert person.name == "Kevin Costner"
+    assert seen_urls == ["https://www.imdb.com//name/nm0000126/"]
+
+
+def test_get_all_episodes_html(monkeypatch):
+    bulk_payload = {
+        "props": {
+            "pageProps": {
+                "searchResults": {
+                    "titleResults": {
+                        "titleListItems": [
+                            {
+                                "titleId": "tt14136640",
+                                "titleText": "Episode One",
+                                "titleType": {"id": "tvEpisode"},
+                                "series": {"seasonNumber": 1, "episodeNumber": 1},
+                                "releaseDate": {"year": 2020, "month": 5, "day": 10},
+                                "runtime": 1800,
+                                "ratingSummary": {
+                                    "aggregateRating": 8.4,
+                                    "voteCount": 120,
+                                },
+                            },
+                            {
+                                "titleId": "tt1234567",
+                                "titleText": "Episode Two",
+                                "titleType": {"id": "tvEpisode"},
+                                "series": {"seasonNumber": 1, "episodeNumber": 2},
+                                "releaseDate": {"year": 2020, "month": 5, "day": 17},
+                                "runtime": 2400,
+                                "ratingSummary": {
+                                    "aggregateRating": 7.9,
+                                    "voteCount": 90,
+                                },
+                            },
+                        ]
+                    }
+                }
+            }
+        }
+    }
+    html = (
+        '<html><script id="__NEXT_DATA__">'
+        + json.dumps(bulk_payload)
+        + "</script></html>"
+    ).encode("utf-8")
+    seen_urls = []
+
+    def stub_get(url, **kwargs):
+        seen_urls.append(url)
+        return SimpleNamespace(status_code=200, content=html)
+
+    monkeypatch.setattr(services.niquests, "get", stub_get)
+    clear_all_caches()
+
+    episodes = services._get_all_episodes_html("tt0815353")
+
+    assert len(episodes) == 2
+    assert [e.title for e in episodes] == ["Episode One", "Episode Two"]
+    assert episodes[0].season_number == 1
+    assert episodes[0].episode_number == 1
+    assert episodes[0].rating == 8.4
+    assert episodes[1].release_date == "2020-05-17"
+    assert seen_urls == [
+        "https://www.imdb.com//search/title/?count=250&series=tt0815353&sort=release_date,asc"
+    ]

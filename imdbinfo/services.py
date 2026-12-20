@@ -502,6 +502,61 @@ def get_movie(imdb_id: str) -> Optional[MovieDetail]:
     return _get_movie_graphql(imdb_id)
 
 
+def _get_movie_html(imdb_id: str) -> Optional[MovieDetail]:
+    """Fetch detailed information for a movie, TV series, or episode.
+
+    Retrieves comprehensive title details including cast, crew, ratings, plot,
+    runtime, release dates, and other metadata from IMDb.
+
+    Parameters
+    ----------
+    imdb_id : str
+        IMDb title ID, with or without the ``tt`` prefix. E.g. ``"tt0133093"`` or ``"0133093"``.
+
+    Returns
+    -------
+    MovieDetail
+        A structured response containing title, plot, cast, ratings, runtime, release dates,
+        and all available metadata. Check :attr:`~imdbinfo.models.MovieDetail.is_series` or
+        :attr:`~imdbinfo.models.MovieDetail.is_episode` to determine the title kind.
+
+    Raises
+    ------
+    HTTPError
+        If IMDb returns a non-200 HTTP status.
+    WAFError
+        If AWS WAF blocks the request (HTTP 202). Retry later or use a different IP/proxy.
+    ParseError
+        If the HTML response lacks the ``__NEXT_DATA__`` JSON script tag.
+
+    Examples
+    --------
+
+    ```python
+    >>> from imdbinfo import get_movie
+    >>> movie = get_movie("tt0133093")
+    >>> print(movie.title)
+    The Matrix
+    >>> print(movie.rating)
+    8.7
+    ```
+
+    Fetch a TV series and check its kind:
+
+    ```python
+    >>> series = get_movie("tt1520211")
+    >>> if series.is_series():
+    ...     print(f"Seasons: {series.info_series.display_seasons}")
+    ```
+    """
+    imdb_id, lang = normalize_imdb_id(imdb_id)
+    url = f"https://www.imdb.com/{lang}/title/tt{imdb_id}/reference"
+    logger.info("Fetching movie %s from HTML page", imdb_id)
+    raw_json = _request_json_url(url)
+    movie = parse_json_movie(raw_json)
+    logger.debug("Fetched url %s", url)
+    return movie
+
 def _get_movie_graphql(imdb_id: str) -> Optional[MovieDetail]:
     """Fetch title details through IMDb's GraphQL API instead of scraping HTML.
 
@@ -531,6 +586,50 @@ def _get_movie_graphql(imdb_id: str) -> Optional[MovieDetail]:
         raise ParseError(f"Title tt{imdb_id} not found in GraphQL response", url=GRAPHQL_URL)
     return parse_json_movie(graphql_title_to_next_data(title))
 
+
+def _get_awards_html(imdb_id: str) -> List[Award]:
+    """Fetch awards and nominations for a title.
+
+    Retrieves all award nominations and wins for a movie, TV series, or episode,
+    including BAFTA, Golden Globe, Oscars, and other major award ceremonies.
+
+    Parameters
+    ----------
+    imdb_id : str
+        IMDb title ID, with or without the ``tt`` prefix. E.g. ``"tt0133093"`` or ``"0133093"``.
+
+    Returns
+    -------
+    List[Award]
+        List of :class:`~imdbinfo.models.Award` objects, each containing award name,
+        nominations, and winners. Empty list if no awards are available.
+
+    Raises
+    ------
+    HTTPError
+        If IMDb returns a non-200 HTTP status.
+    WAFError
+        If AWS WAF blocks the request (HTTP 202). Retry later or use a different IP/proxy.
+    ParseError
+        If the HTML response lacks the ``__NEXT_DATA__`` JSON script tag.
+
+    Examples
+    --------
+
+    ```python
+    >>> from imdbinfo import get_awards
+    >>> awards = get_awards("tt0111161")  # The Shawshank Redemption
+    >>> for award in awards:
+    ...     print(f"{award.name}: {len(award.nominations)} nominations")
+    ```
+    """
+    imdb_id, lang = normalize_imdb_id(imdb_id)
+    url = f"https://www.imdb.com/{lang}/title/tt{imdb_id}/awards/"
+    logger.info("Fetching awards for movie %s from HTML page", imdb_id)
+    raw_json = _request_json_url(url)
+    awards = parse_json_awards(raw_json)
+    logger.debug("Fetched awards for movie %s", imdb_id)
+    return awards
 
 def get_awards(imdb_id: str) -> List[Award]:
     """Fetch awards and nominations for a title.
@@ -754,6 +853,57 @@ query {
     return result
 
 
+def _get_name_html(person_id: str) -> Optional[PersonDetail]:
+    """Fetch detailed information for a person (actor, director, writer, etc.).
+
+    Retrieves comprehensive person details including biography, filmography,
+    awards, birth/death dates, and career information.
+
+    Parameters
+    ----------
+    person_id : str
+        IMDb person ID, with or without the ``nm`` prefix. E.g. ``"nm0000206"`` or ``"0000206"``.
+
+    Returns
+    -------
+    PersonDetail
+        A structured response containing person name, birth/death dates, biography,
+        primary profession, known for titles, and other biographical data.
+
+    Raises
+    ------
+    HTTPError
+        If IMDb returns a non-200 HTTP status.
+    WAFError
+        If AWS WAF blocks the request (HTTP 202). Retry later or use a different IP/proxy.
+    ParseError
+        If the HTML response lacks the ``__NEXT_DATA__`` JSON script tag.
+
+    Notes
+    -----
+    For full filmography, use :func:`get_filmography` separately.
+
+    Examples
+    --------
+
+    ```python
+    >>> from imdbinfo import get_name
+    >>> person = get_name("nm0000206")  # Keanu Reeves
+    >>> print(person.name)
+    Keanu Reeves
+    >>> print(person.primary_profession)
+    actor
+    ```
+    """
+    person_id, lang = normalize_imdb_id(person_id)
+    url = f"https://www.imdb.com/{lang}/name/nm{person_id}/"
+    logger.info("Fetching person %s from page HTML", person_id)
+    raw_json = _request_json_url(url)
+    person = parse_json_person_detail(raw_json)
+    logger.debug("Fetched url %s", url)
+    return person
+
+
 def get_name(person_id: str) -> Optional[PersonDetail]:
     """Fetch detailed information for a person (actor, director, writer, etc.).
 
@@ -874,6 +1024,52 @@ def _get_season_episodes_graphql(imdb_id: str, season: int = 1) -> SeasonEpisode
     logger.debug("Fetched %d episodes for movie %s", len(episodes.episodes), imdb_id)
     return episodes
 
+def _get_all_episodes_html(imdb_id: str):
+    """Fetch all episodes for a TV series (across all seasons).
+
+    Retrieves the complete episode list for a series in chronological order.
+
+    Parameters
+    ----------
+    imdb_id : str
+        IMDb title ID, with or without the ``tt`` prefix. E.g. ``"tt1520211"`` or ``"1520211"``.
+
+    Returns
+    -------
+    list
+        List of :class:`~imdbinfo.models.BulkedEpisode` objects, each containing
+        episode title, number, rating, and other metadata.
+
+    Raises
+    ------
+    HTTPError
+        If IMDb returns a non-200 HTTP status.
+    WAFError
+        If AWS WAF blocks the request (HTTP 202). Retry later or use a different IP/proxy.
+    ParseError
+        If the HTML response lacks the ``__NEXT_DATA__`` JSON script tag.
+
+    Notes
+    -----
+    For a single season, use :func:`get_season_episodes` instead.
+    This function may be slower for long-running series.
+
+    Examples
+    --------
+
+    ```python
+    >>> from imdbinfo import get_all_episodes
+    >>> all_eps = get_all_episodes("tt0944947")  # Game of Thrones
+    >>> print(f"Total episodes: {len(all_eps)}")
+    ```
+    """
+    series_id, lang = normalize_imdb_id(imdb_id)
+    url = f"https://www.imdb.com/{lang}/search/title/?count=250&series=tt{series_id}&sort=release_date,asc"
+    logger.info("Fetching bulk episodes for series %s from HTML page", imdb_id)
+    raw_json = _request_json_url(url)
+    episodes = parse_json_bulked_episodes(raw_json)
+    logger.debug("Fetched %d episodes for series %s", len(episodes), imdb_id)
+    return episodes
 
 def get_all_episodes(imdb_id: str):
     """Fetch all episodes for a TV series (across all seasons).
@@ -1613,7 +1809,6 @@ def get_media_gallery(
         "Fetched %d media_gallery for title %s", len(media_gallery or []), imdb_id
     )
     return media_gallery
-
 
 
 
