@@ -316,3 +316,15 @@
   - Update documentation, examples, and test suite for the new centralized caching architecture and clean method signatures.
   - Bump version to 0.17.0.
   - Update documentation and models to enhance clarity and detail for IMDb data retrieval
+
+## v0.17.1
+  - Add imdbinfo/cache.py with register_cache/clear_all_caches registry; clear_all_caches() now clears every cached function (previously missed
+  6 caches: _get_movie_graphql, _get_awards_graphql, _get_name_graphql,   _get_season_episodes_graphql, _get_all_episodes_graphql, and the
+  GraphQL transport cache).
+- Remove circular import in locale.py: import clear_all_caches from  cache.py instead of lazily importing services.
+- Normalize roles in _get_extended_name_info via _normalize_roles() so  None, [], and explicit main roles share one cache entry.
+- Extract WAF cookie cache into imdbinfo/waf_cache.py; services.py now  imports the helpers instead of owning the cookie state.
+- Rename internal transport helpers to underscore-prefixed names  (_get_cookies, _request_handler, _request_json_url,
+  _request_graphql_url) per PEP 8; keep constants and public API names.
+- Import clear_all_caches from cache.py in __init__.py; drop unused  re-export from services.py.
+
