@@ -402,26 +402,12 @@ def _request_graphql_url(headers, search_term, payload, url=GRAPHQL_URL) -> Any:
         "x-imdb-client-name": "imdb-web-next",
         **headers,
     }
-    resp = niquests.post(url, headers=headers, json=payload)
-    if resp.status_code != 200:
-        logger.error("GraphQL request failed: %s", resp.status_code)
-        raise GraphQLError(
-            f"GraphQL request failed for {search_term!r}: HTTP {resp.status_code}",
-            url=url,
-            query_term=search_term,
-            status_code=resp.status_code,
-            response_text=(resp.text or "")[:500],
-        )
-    data = resp.json()
-    if "errors" in data:
-        logger.error("GraphQL error: %s", data["errors"])
-        raise GraphQLError(
-            f"GraphQL error for {search_term!r}: {data['errors']}",
-            url=url,
-            query_term=search_term,
-            errors=data["errors"],
-        )
-    return data
+    return _request_graphql_cached(
+        json.dumps(payload, sort_keys=True),
+        search_term,
+        url,
+        tuple(sorted(headers.items())),
+    )
 
 
 _request_graphql_url.cache_clear = _request_graphql_cached.cache_clear
@@ -516,8 +502,6 @@ def get_movie(imdb_id: str) -> Optional[MovieDetail]:
     return _get_movie_graphql(imdb_id)
 
 
-@register_cache
-@lru_cache(maxsize=128)
 def _get_movie_graphql(imdb_id: str) -> Optional[MovieDetail]:
     """Fetch title details through IMDb's GraphQL API instead of scraping HTML.
 
@@ -585,8 +569,6 @@ def get_awards(imdb_id: str) -> List[Award]:
     return _get_awards_graphql(imdb_id)
 
 
-@register_cache
-@lru_cache(maxsize=128)
 def _get_awards_graphql(imdb_id: str) -> List[Award]:
     """Fetch title awards through IMDb's GraphQL API instead of scraping HTML."""
     imdb_id, _ = normalize_imdb_id(imdb_id)
@@ -606,8 +588,6 @@ def _get_awards_graphql(imdb_id: str) -> List[Award]:
     return awards
 
 
-@register_cache
-@lru_cache(maxsize=128)
 def search_title(
     search_term: str,
     year: int | None = None,
@@ -817,8 +797,6 @@ def get_name(person_id: str) -> Optional[PersonDetail]:
     return _get_name_graphql(person_id)
 
 
-@register_cache
-@lru_cache(maxsize=128)
 def _get_name_graphql(person_id: str) -> Optional[PersonDetail]:
     """Fetch person details through IMDb's GraphQL API."""
     person_id, _ = normalize_imdb_id(person_id)
@@ -876,8 +854,6 @@ def get_season_episodes(
     return _get_season_episodes_graphql(imdb_id, season)
 
 
-@register_cache
-@lru_cache(maxsize=128)
 def _get_season_episodes_graphql(imdb_id: str, season: int = 1) -> SeasonEpisodesList:
     """Fetch season episodes through IMDb's GraphQL API."""
     imdb_id, _ = normalize_imdb_id(imdb_id)
@@ -939,8 +915,6 @@ def get_all_episodes(imdb_id: str):
     return _get_all_episodes_graphql(imdb_id)
 
 
-@register_cache
-@lru_cache(maxsize=128)
 def _get_all_episodes_graphql(imdb_id: str):
     """Fetch all episodes through IMDb's GraphQL API."""
     imdb_id, _ = normalize_imdb_id(imdb_id)
@@ -1314,8 +1288,6 @@ def get_filmography(
     return full_credits_list
 
 
-@register_cache
-@lru_cache(maxsize=128)
 def _get_extended_title_info(imdb_id: str) -> dict:
     """
     Fetch extended info using IMDb's GraphQL API:
@@ -1511,8 +1483,6 @@ def _normalize_roles(roles: Optional[Any]) -> Tuple[str, ...]:
     return tuple(roles)
 
 
-@register_cache
-@lru_cache(maxsize=128)
 def _get_extended_name_info(
     person_id: str,
     roles: Optional[Any] = None,
@@ -1596,8 +1566,6 @@ def _get_extended_name_info(
     return raw_json
 
 
-@register_cache
-@lru_cache(maxsize=128)
 def get_media_gallery(
     imdb_id: str,
 ) -> Optional[MediaGallery]:

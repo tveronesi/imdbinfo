@@ -556,7 +556,7 @@ def test_graphql_error_raised_on_non_200_post(monkeypatch):
 
     monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
     with pytest.raises(GraphQLError) as exc_info:
-        services.search_title.cache_clear()
+        clear_all_caches()
         services.search_title("matrix_test_error")
     err = exc_info.value
     assert err.status_code == 503
@@ -578,7 +578,7 @@ def test_graphql_error_raised_on_errors_payload(monkeypatch):
 
     monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
     with pytest.raises(GraphQLError) as exc_info:
-        services.search_title.cache_clear()
+        clear_all_caches()
         services.search_title("matrix_test_gql_err")
     err = exc_info.value
     assert err.status_code is None
@@ -633,7 +633,7 @@ def test_get_media_gallery(monkeypatch):
         mock_post_factory("sample_media_gallery.json"),
         raising=False,
     )
-    services.get_media_gallery.cache_clear()
+    clear_all_caches()
     gallery = services.get_media_gallery("tt0133093")
     assert gallery is not None
     assert gallery.total == 557
@@ -661,8 +661,7 @@ def test_get_media_gallery_caches(monkeypatch):
         )
 
     monkeypatch.setattr(services.niquests, "post", counting_post, raising=False)
-    services.get_media_gallery.cache_clear()
-    services._get_extended_title_info.cache_clear()
+    clear_all_caches()
 
     g1 = services.get_media_gallery("tt0133093")
     g2 = services.get_media_gallery("tt0133093")
