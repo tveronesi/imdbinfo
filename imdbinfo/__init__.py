@@ -92,9 +92,9 @@ from .services import (
     get_all_interests,
     get_media_gallery,
     get_quotes,
-    clear_all_caches,
     TitleType,
 )
+from .cache import clear_all_caches
 from .models import (
     Award,
     AwardInfo,

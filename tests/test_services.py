@@ -2,7 +2,7 @@ import os
 import json
 from types import SimpleNamespace
 
-from imdbinfo import services
+from imdbinfo import services, clear_all_caches
 
 SAMPLE_DIR = os.path.join(os.path.dirname(__file__), "sample_json_source")
 
@@ -52,7 +52,7 @@ def test_get_movie(monkeypatch):
         return SimpleNamespace(status_code=200, json=lambda: {"data": {"title": title}})
 
     monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
-    services.clear_all_caches()
+    clear_all_caches()
     movie = services.get_movie("133093")
     assert movie.imdbId == "tt0133093"
     assert movie.title == "The Matrix"
@@ -107,7 +107,7 @@ def test_get_all_episodes_with_missing_numbers(monkeypatch):
             },
         )
 
-    services.clear_all_caches()
+    clear_all_caches()
     monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
     episodes = services.get_all_episodes("tt0815353")
     assert len(episodes) == 2
@@ -233,7 +233,7 @@ def test_get_name(monkeypatch):
         )
 
     monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
-    services.clear_all_caches()
+    clear_all_caches()
     person = services.get_name("nm0000126")
     assert person.name == "Kevin Costner"
     assert "Balla coi lupi" in person.knownfor
@@ -252,7 +252,7 @@ def test_get_name_missing_graphql_name(monkeypatch):
         ),
         raising=False,
     )
-    services.clear_all_caches()
+    clear_all_caches()
     with pytest.raises(ParseError) as exc_info:
         services.get_name("nm9999997")
     assert exc_info.value.url == services.GRAPHQL_URL
@@ -309,7 +309,7 @@ def test_get_season_episodes(monkeypatch):
         )
 
     monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
-    services.clear_all_caches()
+    clear_all_caches()
     res = services.get_season_episodes("tt1520211", season=1)
     assert res.series_imdbId == "tt1520211"
     assert res.season_number == 1
@@ -330,7 +330,7 @@ def test_get_season_episodes_missing_graphql_title(monkeypatch):
         ),
         raising=False,
     )
-    services.clear_all_caches()
+    clear_all_caches()
     with pytest.raises(ParseError) as exc_info:
         services.get_season_episodes("tt9999997", season=1)
     assert exc_info.value.url == services.GRAPHQL_URL
@@ -397,7 +397,7 @@ def test_get_all_episodes_paginates(monkeypatch):
         )
 
     monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
-    services.clear_all_caches()
+    clear_all_caches()
     eps = services.get_all_episodes("tt0096697")
     assert len(calls) == 2
     assert [e.title for e in eps] == ["Ep 1", "Ep 2"]
@@ -429,8 +429,8 @@ def _make_get_stub(status_code: int, text: str = "", content: bytes = b""):
 def test_http_error_raised_on_non_200(monkeypatch):
     monkeypatch.setattr(services.niquests, "get", _make_get_stub(404, text="not found"))
     with pytest.raises(HTTPError) as exc_info:
-        services.clear_all_caches()
-        services.request_json_url("https://www.imdb.com/title/tt9999999/reference")
+        clear_all_caches()
+        services._request_json_url("https://www.imdb.com/title/tt9999999/reference")
     err = exc_info.value
     assert err.status_code == 404
     assert "tt9999999" in err.url
@@ -442,8 +442,8 @@ def test_waf_error_raised_on_202(monkeypatch):
         services.niquests, "get", _make_get_stub(202, text="waf challenge")
     )
     with pytest.raises(WAFError) as exc_info:
-        services.clear_all_caches()
-        services.request_json_url("https://www.imdb.com/title/tt9999998/reference")
+        clear_all_caches()
+        services._request_json_url("https://www.imdb.com/title/tt9999998/reference")
     err = exc_info.value
     assert err.status_code == 202
     assert "tt9999998" in err.url
@@ -467,8 +467,8 @@ def test_parse_error_raised_when_no_next_data(monkeypatch):
         _make_get_stub(200, content=b"<html><body>nothing here</body></html>"),
     )
     with pytest.raises(ParseError) as exc_info:
-        services.clear_all_caches()
-        services.request_json_url("https://www.imdb.com/title/tt9999997/reference")
+        clear_all_caches()
+        services._request_json_url("https://www.imdb.com/title/tt9999997/reference")
     err = exc_info.value
     assert "tt9999997" in err.url
     assert isinstance(err, ImdbinfoError)
@@ -480,7 +480,7 @@ def test_get_movie_graphql_http_error(monkeypatch, status_code):
         return SimpleNamespace(status_code=status_code, text="request failed")
 
     monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
-    services.clear_all_caches()
+    clear_all_caches()
     with pytest.raises(GraphQLError) as exc_info:
         services.get_movie("tt9999999")
     err = exc_info.value
@@ -500,7 +500,7 @@ def test_get_movie_graphql_errors_payload(monkeypatch):
         ),
         raising=False,
     )
-    services.clear_all_caches()
+    clear_all_caches()
     with pytest.raises(GraphQLError) as exc_info:
         services.get_movie("tt9999999")
     assert exc_info.value.errors == errors
@@ -516,7 +516,7 @@ def test_get_movie_missing_graphql_title(monkeypatch):
         ),
         raising=False,
     )
-    services.clear_all_caches()
+    clear_all_caches()
     with pytest.raises(ParseError) as exc_info:
         services.get_movie("tt9999997")
     assert exc_info.value.url == services.GRAPHQL_URL
@@ -539,7 +539,7 @@ def test_graphql_request_includes_client_headers(monkeypatch):
         return SimpleNamespace(status_code=200, json=lambda: response_data)
 
     monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
-    assert services.request_graphql_url(
+    assert services._request_graphql_url(
         caller_headers, "test", payload, services.GRAPHQL_URL
     ) == response_data
     assert caller_headers == {
@@ -679,20 +679,20 @@ def test_request_json_url_caches(monkeypatch):
             content = b'<html><script id="__NEXT_DATA__">{"title": "Matrix"}</script></html>'
         return FakeResp()
 
-    monkeypatch.setattr(services, "request_handler", fake_handler)
-    services.clear_all_caches()
+    monkeypatch.setattr(services, "_request_handler", fake_handler)
+    clear_all_caches()
     url = "https://www.imdb.com/title/tt0133093/reference"
 
-    data1 = services.request_json_url(url)
+    data1 = services._request_json_url(url)
     assert len(calls) == 1
     assert data1 == {"title": "Matrix"}
 
-    # Second call should hit LRU cache without calling request_handler
-    data2 = services.request_json_url(url)
+    # Second call should hit LRU cache without calling _request_handler
+    data2 = services._request_json_url(url)
     assert len(calls) == 1
     assert data2 == data1
 
-    # clear_all_caches should invalidate request_json_url cache
-    services.clear_all_caches()
-    data3 = services.request_json_url(url)
+    # clear_all_caches should invalidate _request_json_url cache
+    clear_all_caches()
+    data3 = services._request_json_url(url)
     assert len(calls) == 2

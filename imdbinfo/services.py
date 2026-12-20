@@ -32,9 +32,9 @@ This module is the primary entry point for all IMDb data retrieval. It provides:
 
 Transport
 ---------
-HTML scraping requests go through :func:`request_json_url` (cached with
+HTML scraping requests go through :func:`_request_json_url` (cached with
 :func:`~functools.lru_cache`, maxsize=1024, keyed on the full URL including locale).
-GraphQL API requests go through :func:`request_graphql_url` (cached by serialized
+GraphQL API requests go through :func:`_request_graphql_url` (cached by serialized
 payload + country-code header tuple).
 
 WAF handling is automatic: on any non-200 response the AWS WAF solver is invoked,
@@ -63,6 +63,15 @@ import json
 from lxml import html
 from enum import Enum
 from .locale import _retrieve_url_lang, _get_country_code_from_lang_locale
+from .cache import register_cache
+from .waf_cache import (
+    _UNSET,
+    _WAF_COOKIE_FILE,
+    _waf_cookies,
+    _load_waf_cookies,
+    _save_waf_cookies,
+    _delete_waf_cookie_file,
+)
 from .exceptions import HTTPError, WAFError, GraphQLError, ParseError
 from .graphql_queries import (
     MOVIE_QUERY,
@@ -113,57 +122,6 @@ IMPERSONATE = "chrome"
 logger = logging.getLogger(__name__)
 
 GRAPHQL_URL = "https://api.graphql.imdb.com/"
-
-_WAF_COOKIE_FILE = Path.cwd() / ".cache" / "imdbinfo" / "waf_cookies.json"
-
-# In-memory mirror of the on-disk cookie cache.
-# _UNSET  → not yet loaded this process (triggers a one-time file read).
-# None    → known to be absent (no file / invalidated).
-# dict    → valid cookies ready to use.
-_UNSET = object()
-_waf_cookies: Any = _UNSET
-
-
-def _load_waf_cookies() -> Optional[Dict]:
-    """Return WAF cookies from the in-memory cache.
-    On first call per process the cache is populated from disk (one file read only)."""
-    global _waf_cookies
-    if _waf_cookies is not _UNSET:
-        return _waf_cookies  # fast path — already in memory
-    try:
-        if _WAF_COOKIE_FILE.exists():
-            data = json.loads(_WAF_COOKIE_FILE.read_text(encoding="utf-8"))
-            logger.debug("Loaded WAF cookies from %s", _WAF_COOKIE_FILE)
-            _waf_cookies = data
-            return _waf_cookies
-    except Exception as exc:
-        logger.debug("Could not load WAF cookies from cache file: %s", exc)
-    _waf_cookies = None
-    return None
-
-
-def _save_waf_cookies(cookies: Dict) -> None:
-    """Update the in-memory cache and persist to disk."""
-    global _waf_cookies
-    _waf_cookies = cookies
-    try:
-        _WAF_COOKIE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _WAF_COOKIE_FILE.write_text(json.dumps(cookies), encoding="utf-8")
-        logger.debug("Saved WAF cookies to %s", _WAF_COOKIE_FILE)
-    except Exception as exc:
-        logger.debug("Could not save WAF cookies to cache file: %s", exc)
-
-
-def _delete_waf_cookie_file() -> None:
-    """Clear the in-memory cache and remove the on-disk file."""
-    global _waf_cookies
-    _waf_cookies = None
-    try:
-        if _WAF_COOKIE_FILE.exists():
-            _WAF_COOKIE_FILE.unlink()
-            logger.debug("Deleted WAF cookie cache file %s", _WAF_COOKIE_FILE)
-    except Exception as exc:
-        logger.debug("Could not delete WAF cookie cache file: %s", exc)
 
 
 class TitleType(Enum):
@@ -265,7 +223,7 @@ def normalize_imdb_id(imdb_id: str) -> Tuple[str, str]:
     return imdb_id, lang
 
 
-def get_cookies(text, user_agent):
+def _get_cookies(text, user_agent):
     logger.debug("Starting WAF challenge solver...")
     try:
         solver = AwsSolver(user_agent=user_agent, domain="www.imdb.com")
@@ -279,13 +237,14 @@ def get_cookies(text, user_agent):
         raise
 
 
+@register_cache
 @lru_cache(maxsize=1024)
-def request_json_url(url: str) -> Any:
+def _request_json_url(url: str) -> Any:
     """Fetch and parse __NEXT_DATA__ JSON from an IMDb URL.
 
     Results are cached with :func:`functools.lru_cache` (maxsize=1024).
     """
-    resp = request_handler(url)
+    resp = _request_handler(url)
     if resp.status_code != 200:
         logger.error("Error fetching %s: %s", url, resp.status_code)
         response_text = (resp.text or "")[:500]
@@ -351,7 +310,7 @@ def _http_get(url: str, cookies: Optional[Dict] = None) -> Any:
     return niquests.get(url, headers=HEADERS)
 
 
-def request_handler(url: str) -> Any:
+def _request_handler(url: str) -> Any:
     waf_cookies = _load_waf_cookies()
     resp = _http_get(url, waf_cookies)
     if resp.status_code == 200:
@@ -370,7 +329,7 @@ def request_handler(url: str) -> Any:
             # WAF challenge with the impersonated browser before solving it.
             logger.debug("Fetching WAF challenge through browser client for %s", url)
             challenge_text = _browser_get(url).text
-        waf_cookies = get_cookies(challenge_text, USER_AGENT)
+        waf_cookies = _get_cookies(challenge_text, USER_AGENT)
         _save_waf_cookies(waf_cookies)
         logger.debug("WAF cookies refreshed — retrying %s", url)
         resp = _http_get(url, waf_cookies)
@@ -419,6 +378,7 @@ def _request_graphql_http(headers, search_term, payload, url) -> Any:
     return data
 
 
+@register_cache
 @lru_cache(maxsize=1024)
 def _request_graphql_cached(
     payload_str: str,
@@ -431,7 +391,7 @@ def _request_graphql_cached(
     return _request_graphql_http(headers, search_term, payload, url)
 
 
-def request_graphql_url(headers, search_term, payload, url=GRAPHQL_URL) -> Any:
+def _request_graphql_url(headers, search_term, payload, url=GRAPHQL_URL) -> Any:
     """Fetch and parse GraphQL response from IMDb.
 
     Results are cached with :func:`functools.lru_cache` (maxsize=1024) based on
@@ -464,8 +424,8 @@ def request_graphql_url(headers, search_term, payload, url=GRAPHQL_URL) -> Any:
     return data
 
 
-request_graphql_url.cache_clear = _request_graphql_cached.cache_clear
-request_graphql_url.cache_info = _request_graphql_cached.cache_info
+_request_graphql_url.cache_clear = _request_graphql_cached.cache_clear
+_request_graphql_url.cache_info = _request_graphql_cached.cache_info
 
 
 def _paginate_title_graphql(
@@ -485,7 +445,7 @@ def _paginate_title_graphql(
         variables = dict(base_variables)
         if after is not None:
             variables["after"] = after
-        data = request_graphql_url(
+        data = _request_graphql_url(
             headers, title_id, {"query": query, "variables": variables}, GRAPHQL_URL
         )
         title = (data.get("data") or {}).get("title")
@@ -556,6 +516,7 @@ def get_movie(imdb_id: str) -> Optional[MovieDetail]:
     return _get_movie_graphql(imdb_id)
 
 
+@register_cache
 @lru_cache(maxsize=128)
 def _get_movie_graphql(imdb_id: str) -> Optional[MovieDetail]:
     """Fetch title details through IMDb's GraphQL API instead of scraping HTML.
@@ -580,7 +541,7 @@ def _get_movie_graphql(imdb_id: str) -> Optional[MovieDetail]:
     headers = {"Content-Type": "application/json", "x-imdb-user-country": country}
     payload = {"query": MOVIE_QUERY, "variables": {"id": f"tt{imdb_id}"}}
     logger.info("Fetching movie %s from GraphQL API", imdb_id)
-    data = request_graphql_url(headers, f"tt{imdb_id}", payload, GRAPHQL_URL)
+    data = _request_graphql_url(headers, f"tt{imdb_id}", payload, GRAPHQL_URL)
     title = (data.get("data") or {}).get("title")
     if not title:
         raise ParseError(f"Title tt{imdb_id} not found in GraphQL response", url=GRAPHQL_URL)
@@ -624,6 +585,7 @@ def get_awards(imdb_id: str) -> List[Award]:
     return _get_awards_graphql(imdb_id)
 
 
+@register_cache
 @lru_cache(maxsize=128)
 def _get_awards_graphql(imdb_id: str) -> List[Award]:
     """Fetch title awards through IMDb's GraphQL API instead of scraping HTML."""
@@ -644,6 +606,7 @@ def _get_awards_graphql(imdb_id: str) -> List[Award]:
     return awards
 
 
+@register_cache
 @lru_cache(maxsize=128)
 def search_title(
     search_term: str,
@@ -800,7 +763,7 @@ query {
     headers = {"Content-Type": "application/json", "x-imdb-user-country": country_code}
 
     logger.info("Searching for '%s' using GraphQL API", search_term)
-    data = request_graphql_url(
+    data = _request_graphql_url(
         headers=headers,
         search_term=search_term,
         payload=payload,
@@ -854,6 +817,7 @@ def get_name(person_id: str) -> Optional[PersonDetail]:
     return _get_name_graphql(person_id)
 
 
+@register_cache
 @lru_cache(maxsize=128)
 def _get_name_graphql(person_id: str) -> Optional[PersonDetail]:
     """Fetch person details through IMDb's GraphQL API."""
@@ -863,7 +827,7 @@ def _get_name_graphql(person_id: str) -> Optional[PersonDetail]:
     name_id = f"nm{person_id}"
     payload = {"query": NAME_QUERY, "variables": {"id": name_id}}
     logger.info("Fetching person %s from GraphQL API", person_id)
-    data = request_graphql_url(headers, name_id, payload, GRAPHQL_URL)
+    data = _request_graphql_url(headers, name_id, payload, GRAPHQL_URL)
     name = (data.get("data") or {}).get("name")
     if not name:
         raise ParseError(f"Name {name_id} not found in GraphQL response", url=GRAPHQL_URL)
@@ -912,6 +876,7 @@ def get_season_episodes(
     return _get_season_episodes_graphql(imdb_id, season)
 
 
+@register_cache
 @lru_cache(maxsize=128)
 def _get_season_episodes_graphql(imdb_id: str, season: int = 1) -> SeasonEpisodesList:
     """Fetch season episodes through IMDb's GraphQL API."""
@@ -974,6 +939,7 @@ def get_all_episodes(imdb_id: str):
     return _get_all_episodes_graphql(imdb_id)
 
 
+@register_cache
 @lru_cache(maxsize=128)
 def _get_all_episodes_graphql(imdb_id: str):
     """Fetch all episodes through IMDb's GraphQL API."""
@@ -1339,7 +1305,7 @@ def get_filmography(
         if not valid_roles:
             return {}
         role_values = tuple(valid_roles)
-    raw_json = _get_extended_name_info(imdb_id, role_values)
+    raw_json = _get_extended_name_info(imdb_id, _normalize_roles(role_values))
     if not raw_json:
         logger.warning("No full_credit found for name %s", imdb_id)
         return {}
@@ -1348,6 +1314,7 @@ def get_filmography(
     return full_credits_list
 
 
+@register_cache
 @lru_cache(maxsize=128)
 def _get_extended_title_info(imdb_id: str) -> dict:
     """
@@ -1529,10 +1496,22 @@ def _get_extended_title_info(imdb_id: str) -> dict:
     )
     payload = {"query": query}
     logger.info("Fetching title %s from GraphQL API", imdb_id)
-    data = request_graphql_url(headers, imdbId, payload, url)
+    data = _request_graphql_url(headers, imdbId, payload, url)
     raw_json = data.get("data", {}).get("title", {})
     return raw_json
 
+def _normalize_roles(roles: Optional[Any]) -> Tuple[str, ...]:
+    """Canonicalize a roles argument so equivalent requests share a cache entry.
+
+    ``None``, an empty sequence, and an explicit list of the main roles all
+    resolve to the same canonical tuple of role values.
+    """
+    if not roles:
+        return tuple(role.value for role in MAIN_ROLES)
+    return tuple(roles)
+
+
+@register_cache
 @lru_cache(maxsize=128)
 def _get_extended_name_info(
     person_id: str,
@@ -1543,8 +1522,7 @@ def _get_extended_name_info(
     """
     person_id = "nm" + person_id
     country = _get_country_code_from_lang_locale()
-    if roles is None:
-        roles = tuple(role for role in MAIN_ROLES)
+    roles = _normalize_roles(roles)
     query_template = """
             query {
               name(id: "__NAME_ID__") {
@@ -1613,11 +1591,12 @@ def _get_extended_name_info(
     }
     payload = {"query": query}
     logger.info("Fetching person %s from GraphQL API", person_id)
-    data = request_graphql_url(headers, person_id, payload, url)
+    data = _request_graphql_url(headers, person_id, payload, url)
     raw_json = data.get("data", {}).get("name", {})
     return raw_json
 
 
+@register_cache
 @lru_cache(maxsize=128)
 def get_media_gallery(
     imdb_id: str,
@@ -1668,29 +1647,5 @@ def get_media_gallery(
     return media_gallery
 
 
-def clear_all_caches() -> None:
-    """Clear all in-memory LRU caches across the library.
 
-    Purges the cached responses for both:
-    - HTML/Next.js scraping requests (:func:`request_json_url`)
-    - GraphQL queries (:func:`request_graphql_url`)
-
-    Use this when memory conservation is critical in long-running processes,
-    or after testing cache-sensitive behavior. Note that cache keys incorporate
-    locale segments, so switching locales does not require clearing caches
-    unless you explicitly wish to reclaim memory.
-
-    Examples
-    --------
-    ```python
-    >>> from imdbinfo import clear_all_caches
-    >>> clear_all_caches()
-    ```
-    """
-    if hasattr(request_json_url, "cache_clear"):
-        request_json_url.cache_clear()
-    search_title.cache_clear()
-    get_media_gallery.cache_clear()
-    _get_extended_title_info.cache_clear()
-    _get_extended_name_info.cache_clear()
 

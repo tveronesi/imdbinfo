@@ -48,6 +48,8 @@ Examples
 
 import logging
 
+from .cache import clear_all_caches as _clear_services_cache
+
 logger = logging.getLogger(__name__)
 
 SUPPORTED_LOCALES = ("en", "fr-ca", "fr", "hi", "de", "it", "es", "pt", "es-es")
@@ -130,14 +132,6 @@ def set_locale(locale: str, clear_cache: bool = False):
     _configured_locale = l
     if clear_cache:
         _clear_services_cache()
-
-
-def _clear_services_cache():
-    try:
-        from .services import clear_all_caches
-        clear_all_caches()
-    except (ImportError, AttributeError):
-        pass
 
 
 def _normalize_locale(lcl: str):

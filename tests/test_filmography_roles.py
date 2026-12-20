@@ -36,7 +36,7 @@ def graphql_requests(monkeypatch):
         ]
         return {"data": {"name": {"credits": {"edges": edges}}}}
 
-    monkeypatch.setattr(services, "request_graphql_url", request)
+    monkeypatch.setattr(services, "_request_graphql_url", request)
     yield requests
     services._get_extended_name_info.cache_clear()
 
@@ -113,7 +113,7 @@ def test_filmography_default_roles(graphql_requests, roles):
 
 
 @pytest.mark.parametrize("roles", [None, []])
-def test_filmography_passes_default_selection_as_none(monkeypatch, roles):
+def test_filmography_passes_default_selection_as_canonical_main_roles(monkeypatch, roles):
     received = []
 
     def get_info(person_id, selected_roles):
@@ -122,7 +122,7 @@ def test_filmography_passes_default_selection_as_none(monkeypatch, roles):
 
     monkeypatch.setattr(services, "_get_extended_name_info", get_info)
     assert get_filmography("nm0000206", roles=roles) == {}
-    assert received == [None]
+    assert received == [("actor", "actress", "cinematographer", "director", "writer", "composer")]
 
 
 def test_filmography_passes_role_values_as_tuple(monkeypatch):
@@ -213,7 +213,7 @@ def test_filmography_cache_tracks_mutated_role_list(graphql_requests):
 
 
 @pytest.mark.parametrize("explicit_first", [False, True])
-def test_filmography_default_and_explicit_main_roles_use_separate_cache_entries(
+def test_filmography_default_and_explicit_main_roles_share_cache_entry(
     graphql_requests, explicit_first
 ):
     main_roles = [
@@ -223,8 +223,8 @@ def test_filmography_default_and_explicit_main_roles_use_separate_cache_entries(
     selections = [main_roles, None, []] if explicit_first else [None, [], main_roles]
     for roles in selections:
         get_filmography("nm0000206", roles=roles)
-    assert len(graphql_requests) == 2
-    assert requested_roles(graphql_requests[0]) == requested_roles(graphql_requests[1])
+    assert len(graphql_requests) == 1
+    assert requested_roles(graphql_requests[0]) == [role.value for role in main_roles]
 
 
 def test_filmography_graphql_errors_propagate(monkeypatch):
@@ -233,7 +233,7 @@ def test_filmography_graphql_errors_propagate(monkeypatch):
     def fail(*args):
         raise GraphQLError("GraphQL failure", url=args[3], query_term=args[1])
 
-    monkeypatch.setattr(services, "request_graphql_url", fail)
+    monkeypatch.setattr(services, "_request_graphql_url", fail)
     with pytest.raises(GraphQLError, match="GraphQL failure"):
         get_filmography("nm0000206", roles=[CreditRole.ACTOR])
     services._get_extended_name_info.cache_clear()
