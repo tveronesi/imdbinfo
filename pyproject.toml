@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "imdbinfo"
-version = "0.17.0"
+version = "0.17.1"
 description = "A Python service for querying IMDb data"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -17,6 +17,7 @@ dependencies = [
     "curl_cffi",
     "lxml",
     "pydantic",
+    "pydantic-settings",
     "jmespath",
     "imdbinfo-aws"
 ]

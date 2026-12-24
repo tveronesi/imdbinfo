@@ -92,8 +92,15 @@ from .services import (
     get_all_interests,
     get_media_gallery,
     get_quotes,
-    clear_all_caches,
     TitleType,
+)
+from .cache import clear_all_caches
+from .config import Settings, config, configure, reset_config
+from .helpers import (
+    get_locale,
+    get_proxy,
+    set_locale,
+    set_proxy,
 )
 from .models import (
     Award,
@@ -131,6 +138,14 @@ __all__ = [
     "clear_all_caches",
     "TitleType",
     "CreditRole",
+    "Settings",
+    "config",
+    "configure",
+    "reset_config",
+    "set_locale",
+    "get_locale",
+    "set_proxy",
+    "get_proxy",
     # award models
     "Award",
     "AwardInfo",

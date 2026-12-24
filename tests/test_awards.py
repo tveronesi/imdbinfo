@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 import pytest
-from imdbinfo import parsers, get_awards, Award, clear_all_caches, services
+from imdbinfo import parsers, get_awards, Award, clear_all_caches, services, transport
 from imdbinfo.exceptions import ParseError
 from imdbinfo.locale import set_locale
 from tests.test_parsers import load_sample
@@ -140,7 +140,7 @@ def test_get_awards_service(monkeypatch):
     }
     calls = []
 
-    def stub_post(url, *, headers, json):
+    def stub_post(url, *, headers, json, proxies=None):
         calls.append((url, headers, json))
         assert url == services.GRAPHQL_URL
         assert json["query"] == services.AWARDS_QUERY
@@ -151,7 +151,7 @@ def test_get_awards_service(monkeypatch):
         assert json["variables"] == {"id": "tt5716464", "after": "cursor_1"}
         return SimpleNamespace(status_code=200, json=lambda: page_2)
 
-    monkeypatch.setattr(services.niquests, "post", stub_post, raising=False)
+    monkeypatch.setattr(transport.niquests, "post", stub_post, raising=False)
     clear_all_caches()
     set_locale("it")
     try:
@@ -174,7 +174,7 @@ def test_get_awards_service(monkeypatch):
 
 def test_get_awards_missing_graphql_title(monkeypatch):
     monkeypatch.setattr(
-        services.niquests,
+        transport.niquests,
         "post",
         lambda *args, **kwargs: SimpleNamespace(
             status_code=200, json=lambda: {"data": {"title": None}}

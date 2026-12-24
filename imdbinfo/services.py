@@ -32,9 +32,9 @@ This module is the primary entry point for all IMDb data retrieval. It provides:
 
 Transport
 ---------
-HTML scraping requests go through :func:`request_json_url` (cached with
+HTML scraping requests go through :func:`_request_json_url` (cached with
 :func:`~functools.lru_cache`, maxsize=1024, keyed on the full URL including locale).
-GraphQL API requests go through :func:`request_graphql_url` (cached by serialized
+GraphQL API requests go through :func:`_request_graphql_url` (cached by serialized
 payload + country-code header tuple).
 
 WAF handling is automatic: on any non-200 response the AWS WAF solver is invoked,
@@ -56,14 +56,17 @@ tt1375666
 import re
 from pathlib import Path
 from typing import Optional, Dict, Union, List, Tuple, Any
-from functools import lru_cache
 import logging
-import niquests
 import json
-from lxml import html
 from enum import Enum
 from .locale import _retrieve_url_lang, _get_country_code_from_lang_locale
-from .exceptions import HTTPError, WAFError, GraphQLError, ParseError
+from .exceptions import ParseError
+from .transport import (
+    GRAPHQL_URL,
+    _paginate_title_graphql,
+    _request_graphql_url,
+    _request_json_url,
+)
 from .graphql_queries import (
     MOVIE_QUERY,
     AWARDS_QUERY,
@@ -105,65 +108,7 @@ from .parsers import (
     parse_json_quotes,
     parse_json_awards,
 )
-from curl_cffi import requests as curl_requests
-from imdbinfo_aws.aws import AwsSolver
-
-IMPERSONATE = "chrome"
-
 logger = logging.getLogger(__name__)
-
-GRAPHQL_URL = "https://api.graphql.imdb.com/"
-
-_WAF_COOKIE_FILE = Path.cwd() / ".cache" / "imdbinfo" / "waf_cookies.json"
-
-# In-memory mirror of the on-disk cookie cache.
-# _UNSET  → not yet loaded this process (triggers a one-time file read).
-# None    → known to be absent (no file / invalidated).
-# dict    → valid cookies ready to use.
-_UNSET = object()
-_waf_cookies: Any = _UNSET
-
-
-def _load_waf_cookies() -> Optional[Dict]:
-    """Return WAF cookies from the in-memory cache.
-    On first call per process the cache is populated from disk (one file read only)."""
-    global _waf_cookies
-    if _waf_cookies is not _UNSET:
-        return _waf_cookies  # fast path — already in memory
-    try:
-        if _WAF_COOKIE_FILE.exists():
-            data = json.loads(_WAF_COOKIE_FILE.read_text(encoding="utf-8"))
-            logger.debug("Loaded WAF cookies from %s", _WAF_COOKIE_FILE)
-            _waf_cookies = data
-            return _waf_cookies
-    except Exception as exc:
-        logger.debug("Could not load WAF cookies from cache file: %s", exc)
-    _waf_cookies = None
-    return None
-
-
-def _save_waf_cookies(cookies: Dict) -> None:
-    """Update the in-memory cache and persist to disk."""
-    global _waf_cookies
-    _waf_cookies = cookies
-    try:
-        _WAF_COOKIE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _WAF_COOKIE_FILE.write_text(json.dumps(cookies), encoding="utf-8")
-        logger.debug("Saved WAF cookies to %s", _WAF_COOKIE_FILE)
-    except Exception as exc:
-        logger.debug("Could not save WAF cookies to cache file: %s", exc)
-
-
-def _delete_waf_cookie_file() -> None:
-    """Clear the in-memory cache and remove the on-disk file."""
-    global _waf_cookies
-    _waf_cookies = None
-    try:
-        if _WAF_COOKIE_FILE.exists():
-            _WAF_COOKIE_FILE.unlink()
-            logger.debug("Deleted WAF cookie cache file %s", _WAF_COOKIE_FILE)
-    except Exception as exc:
-        logger.debug("Could not delete WAF cookie cache file: %s", exc)
 
 
 class TitleType(Enum):
@@ -265,249 +210,6 @@ def normalize_imdb_id(imdb_id: str) -> Tuple[str, str]:
     return imdb_id, lang
 
 
-def get_cookies(text, user_agent):
-    logger.debug("Starting WAF challenge solver...")
-    try:
-        solver = AwsSolver(user_agent=user_agent, domain="www.imdb.com")
-        token = solver.solve(text)
-        logger.debug("WAF token successfully obtained")
-        return {
-            "aws-waf-token": token,
-        }
-    except Exception as e:
-        logger.error("WAF challenge resolution failed: %s", e, exc_info=True)
-        raise
-
-
-@lru_cache(maxsize=1024)
-def request_json_url(url: str) -> Any:
-    """Fetch and parse __NEXT_DATA__ JSON from an IMDb URL.
-
-    Results are cached with :func:`functools.lru_cache` (maxsize=1024).
-    """
-    resp = request_handler(url)
-    if resp.status_code != 200:
-        logger.error("Error fetching %s: %s", url, resp.status_code)
-        response_text = (resp.text or "")[:500]
-        if resp.status_code == 202:
-            raise WAFError(
-                f"AWS WAF enforcement blocked the request to {url} (HTTP 202). "
-                "Try again later, or use a different IP / proxy.",
-                status_code=202,
-                url=url,
-                response_text=response_text,
-            )
-        raise HTTPError(
-            f"Error fetching {url}: HTTP {resp.status_code}",
-            status_code=resp.status_code,
-            url=url,
-            response_text=response_text,
-        )
-
-    tree = html.fromstring(resp.content or b"")
-    script = tree.xpath('//script[@id="__NEXT_DATA__"]/text()')
-    if not script or type(script) is not list:
-        logger.error("No script found with id '__NEXT_DATA__'")
-        raise ParseError(
-            f"No '__NEXT_DATA__' script tag found in the response from {url}",
-            url=url,
-        )
-    raw_json = json.loads(str(script[0]))
-    return raw_json
-
-
-USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
-HEADERS = {
-    "connection": "keep-alive",
-    "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-    "cache-control": "no-cache",
-    "pragma": "no-cache",
-    "priority": "u=0, i",
-    "sec-ch-ua": '"Not(A:Brand";v="8", "Chromium";v="144", "Google Chrome";v="144"',
-    "sec-ch-ua-mobile": "?0",
-    "sec-ch-ua-platform": '"macOS"',
-    "sec-fetch-dest": "document",
-    "sec-fetch-mode": "navigate",
-    "sec-fetch-site": "same-origin",
-    "upgrade-insecure-requests": "1",
-    "user-agent": f"{USER_AGENT}",
-}
-
-
-def _browser_get(url: str, cookies: Optional[Dict] = None) -> Any:
-    # Only send headers that are consistent with curl_cffi's impersonated
-    # fingerprint. Overriding the user-agent / sec-ch-ua headers breaks that
-    # match and IMDb answers 405 instead of the WAF challenge.
-    return curl_requests.get(
-        url, headers={"accept-language": "en-US,en;q=0.9"}, cookies=cookies, impersonate=IMPERSONATE
-    )
-
-
-def _http_get(url: str, cookies: Optional[Dict] = None) -> Any:
-    # The WAF token is bound to the TLS fingerprint it was issued for, so any
-    # request carrying it must use the same impersonated browser client.
-    if cookies:
-        return _browser_get(url, cookies)
-    return niquests.get(url, headers=HEADERS)
-
-
-def request_handler(url: str) -> Any:
-    waf_cookies = _load_waf_cookies()
-    resp = _http_get(url, waf_cookies)
-    if resp.status_code == 200:
-        return resp
-    # Non-200: invalidate cached cookies and request fresh ones
-    logger.debug(
-        "Non-200 response (%s) for %s — invalidating cached WAF cookies and refreshing",
-        resp.status_code,
-        url,
-    )
-    _delete_waf_cookie_file()
-    try:
-        challenge_text = resp.text
-        if resp.status_code == 405:
-            # The plain niquests fingerprint gets a hard 405. Fetch the actual
-            # WAF challenge with the impersonated browser before solving it.
-            logger.debug("Fetching WAF challenge through browser client for %s", url)
-            challenge_text = _browser_get(url).text
-        waf_cookies = get_cookies(challenge_text, USER_AGENT)
-        _save_waf_cookies(waf_cookies)
-        logger.debug("WAF cookies refreshed — retrying %s", url)
-        resp = _http_get(url, waf_cookies)
-        if resp.status_code != 200:
-            logger.warning(
-                "Request still non-200 (%s) after WAF cookie refresh for %s — "
-                "discarding cookies, will retry fresh on next call",
-                resp.status_code,
-                url,
-            )
-            _delete_waf_cookie_file()
-    except Exception as waf_exc:
-        logger.debug(
-            "WAF solver failed, response will be evaluated upstream: %s", waf_exc
-        )
-        _delete_waf_cookie_file()
-
-    return resp
-
-
-def _request_graphql_http(headers, search_term, payload, url) -> Any:
-    headers = {
-        "Referer": "https://www.imdb.com/",
-        "x-imdb-client-name": "imdb-web-next",
-        **headers,
-    }
-    resp = niquests.post(url, headers=headers, json=payload)
-    if resp.status_code != 200:
-        logger.error("GraphQL request failed: %s", resp.status_code)
-        raise GraphQLError(
-            f"GraphQL request failed for {search_term!r}: HTTP {resp.status_code}",
-            url=url,
-            query_term=search_term,
-            status_code=resp.status_code,
-            response_text=(resp.text or "")[:500],
-        )
-    data = resp.json()
-    if "errors" in data:
-        logger.error("GraphQL error: %s", data["errors"])
-        raise GraphQLError(
-            f"GraphQL error for {search_term!r}: {data['errors']}",
-            url=url,
-            query_term=search_term,
-            errors=data["errors"],
-        )
-    return data
-
-
-@lru_cache(maxsize=1024)
-def _request_graphql_cached(
-    payload_str: str,
-    search_term: str,
-    url: str,
-    headers_tuple: tuple,
-) -> Any:
-    headers = dict(headers_tuple)
-    payload = json.loads(payload_str)
-    return _request_graphql_http(headers, search_term, payload, url)
-
-
-def request_graphql_url(headers, search_term, payload, url=GRAPHQL_URL) -> Any:
-    """Fetch and parse GraphQL response from IMDb.
-
-    Results are cached with :func:`functools.lru_cache` (maxsize=1024) based on
-    the serialized payload and country code.
-    """
-    headers = {
-        "Referer": "https://www.imdb.com/",
-        "x-imdb-client-name": "imdb-web-next",
-        **headers,
-    }
-    resp = niquests.post(url, headers=headers, json=payload)
-    if resp.status_code != 200:
-        logger.error("GraphQL request failed: %s", resp.status_code)
-        raise GraphQLError(
-            f"GraphQL request failed for {search_term!r}: HTTP {resp.status_code}",
-            url=url,
-            query_term=search_term,
-            status_code=resp.status_code,
-            response_text=(resp.text or "")[:500],
-        )
-    data = resp.json()
-    if "errors" in data:
-        logger.error("GraphQL error: %s", data["errors"])
-        raise GraphQLError(
-            f"GraphQL error for {search_term!r}: {data['errors']}",
-            url=url,
-            query_term=search_term,
-            errors=data["errors"],
-        )
-    return data
-
-
-request_graphql_url.cache_clear = _request_graphql_cached.cache_clear
-request_graphql_url.cache_info = _request_graphql_cached.cache_info
-
-
-def _paginate_title_graphql(
-    headers: Dict[str, str],
-    query: str,
-    title_id: str,
-    base_variables: Dict[str, Any],
-    extract_connection,
-    max_pages: int = 20,
-) -> Tuple[dict, List[dict]]:
-    """Fetch all paginated edges for a GraphQL ``title`` connection."""
-    edges: List[dict] = []
-    first_title: Optional[dict] = None
-    after: Optional[str] = None
-
-    for _ in range(max_pages):
-        variables = dict(base_variables)
-        if after is not None:
-            variables["after"] = after
-        data = request_graphql_url(
-            headers, title_id, {"query": query, "variables": variables}, GRAPHQL_URL
-        )
-        title = (data.get("data") or {}).get("title")
-        if not title:
-            raise ParseError(
-                f"Title {title_id} not found in GraphQL response", url=GRAPHQL_URL
-            )
-        if first_title is None:
-            first_title = title
-        conn = extract_connection(title) or {}
-        edges.extend(conn.get("edges") or [])
-        page_info = conn.get("pageInfo") or {}
-        if not page_info.get("hasNextPage"):
-            break
-        next_cursor = page_info.get("endCursor")
-        if not next_cursor or next_cursor == after:
-            break
-        after = next_cursor
-
-    return first_title or {}, edges
-
-
 def get_movie(imdb_id: str) -> Optional[MovieDetail]:
     """Fetch detailed information for a movie, TV series, or episode.
 
@@ -556,7 +258,61 @@ def get_movie(imdb_id: str) -> Optional[MovieDetail]:
     return _get_movie_graphql(imdb_id)
 
 
-@lru_cache(maxsize=128)
+def _get_movie_html(imdb_id: str) -> Optional[MovieDetail]:
+    """Fetch detailed information for a movie, TV series, or episode.
+
+    Retrieves comprehensive title details including cast, crew, ratings, plot,
+    runtime, release dates, and other metadata from IMDb.
+
+    Parameters
+    ----------
+    imdb_id : str
+        IMDb title ID, with or without the ``tt`` prefix. E.g. ``"tt0133093"`` or ``"0133093"``.
+
+    Returns
+    -------
+    MovieDetail
+        A structured response containing title, plot, cast, ratings, runtime, release dates,
+        and all available metadata. Check :attr:`~imdbinfo.models.MovieDetail.is_series` or
+        :attr:`~imdbinfo.models.MovieDetail.is_episode` to determine the title kind.
+
+    Raises
+    ------
+    HTTPError
+        If IMDb returns a non-200 HTTP status.
+    WAFError
+        If AWS WAF blocks the request (HTTP 202). Retry later or use a different IP/proxy.
+    ParseError
+        If the HTML response lacks the ``__NEXT_DATA__`` JSON script tag.
+
+    Examples
+    --------
+
+    ```python
+    >>> from imdbinfo import get_movie
+    >>> movie = get_movie("tt0133093")
+    >>> print(movie.title)
+    The Matrix
+    >>> print(movie.rating)
+    8.7
+    ```
+
+    Fetch a TV series and check its kind:
+
+    ```python
+    >>> series = get_movie("tt1520211")
+    >>> if series.is_series():
+    ...     print(f"Seasons: {series.info_series.display_seasons}")
+    ```
+    """
+    imdb_id, lang = normalize_imdb_id(imdb_id)
+    url = f"https://www.imdb.com/{lang}/title/tt{imdb_id}/reference"
+    logger.info("Fetching movie %s from HTML page", imdb_id)
+    raw_json = _request_json_url(url)
+    movie = parse_json_movie(raw_json)
+    logger.debug("Fetched url %s", url)
+    return movie
+
 def _get_movie_graphql(imdb_id: str) -> Optional[MovieDetail]:
     """Fetch title details through IMDb's GraphQL API instead of scraping HTML.
 
@@ -580,12 +336,56 @@ def _get_movie_graphql(imdb_id: str) -> Optional[MovieDetail]:
     headers = {"Content-Type": "application/json", "x-imdb-user-country": country}
     payload = {"query": MOVIE_QUERY, "variables": {"id": f"tt{imdb_id}"}}
     logger.info("Fetching movie %s from GraphQL API", imdb_id)
-    data = request_graphql_url(headers, f"tt{imdb_id}", payload, GRAPHQL_URL)
+    data = _request_graphql_url(headers, f"tt{imdb_id}", payload, GRAPHQL_URL)
     title = (data.get("data") or {}).get("title")
     if not title:
         raise ParseError(f"Title tt{imdb_id} not found in GraphQL response", url=GRAPHQL_URL)
     return parse_json_movie(graphql_title_to_next_data(title))
 
+
+def _get_awards_html(imdb_id: str) -> List[Award]:
+    """Fetch awards and nominations for a title.
+
+    Retrieves all award nominations and wins for a movie, TV series, or episode,
+    including BAFTA, Golden Globe, Oscars, and other major award ceremonies.
+
+    Parameters
+    ----------
+    imdb_id : str
+        IMDb title ID, with or without the ``tt`` prefix. E.g. ``"tt0133093"`` or ``"0133093"``.
+
+    Returns
+    -------
+    List[Award]
+        List of :class:`~imdbinfo.models.Award` objects, each containing award name,
+        nominations, and winners. Empty list if no awards are available.
+
+    Raises
+    ------
+    HTTPError
+        If IMDb returns a non-200 HTTP status.
+    WAFError
+        If AWS WAF blocks the request (HTTP 202). Retry later or use a different IP/proxy.
+    ParseError
+        If the HTML response lacks the ``__NEXT_DATA__`` JSON script tag.
+
+    Examples
+    --------
+
+    ```python
+    >>> from imdbinfo import get_awards
+    >>> awards = get_awards("tt0111161")  # The Shawshank Redemption
+    >>> for award in awards:
+    ...     print(f"{award.name}: {len(award.nominations)} nominations")
+    ```
+    """
+    imdb_id, lang = normalize_imdb_id(imdb_id)
+    url = f"https://www.imdb.com/{lang}/title/tt{imdb_id}/awards/"
+    logger.info("Fetching awards for movie %s from HTML page", imdb_id)
+    raw_json = _request_json_url(url)
+    awards = parse_json_awards(raw_json)
+    logger.debug("Fetched awards for movie %s", imdb_id)
+    return awards
 
 def get_awards(imdb_id: str) -> List[Award]:
     """Fetch awards and nominations for a title.
@@ -624,7 +424,6 @@ def get_awards(imdb_id: str) -> List[Award]:
     return _get_awards_graphql(imdb_id)
 
 
-@lru_cache(maxsize=128)
 def _get_awards_graphql(imdb_id: str) -> List[Award]:
     """Fetch title awards through IMDb's GraphQL API instead of scraping HTML."""
     imdb_id, _ = normalize_imdb_id(imdb_id)
@@ -644,7 +443,6 @@ def _get_awards_graphql(imdb_id: str) -> List[Award]:
     return awards
 
 
-@lru_cache(maxsize=128)
 def search_title(
     search_term: str,
     year: int | None = None,
@@ -800,7 +598,7 @@ query {
     headers = {"Content-Type": "application/json", "x-imdb-user-country": country_code}
 
     logger.info("Searching for '%s' using GraphQL API", search_term)
-    data = request_graphql_url(
+    data = _request_graphql_url(
         headers=headers,
         search_term=search_term,
         payload=payload,
@@ -809,6 +607,57 @@ query {
     result = parse_json_search(data)
 
     return result
+
+
+def _get_name_html(person_id: str) -> Optional[PersonDetail]:
+    """Fetch detailed information for a person (actor, director, writer, etc.).
+
+    Retrieves comprehensive person details including biography, filmography,
+    awards, birth/death dates, and career information.
+
+    Parameters
+    ----------
+    person_id : str
+        IMDb person ID, with or without the ``nm`` prefix. E.g. ``"nm0000206"`` or ``"0000206"``.
+
+    Returns
+    -------
+    PersonDetail
+        A structured response containing person name, birth/death dates, biography,
+        primary profession, known for titles, and other biographical data.
+
+    Raises
+    ------
+    HTTPError
+        If IMDb returns a non-200 HTTP status.
+    WAFError
+        If AWS WAF blocks the request (HTTP 202). Retry later or use a different IP/proxy.
+    ParseError
+        If the HTML response lacks the ``__NEXT_DATA__`` JSON script tag.
+
+    Notes
+    -----
+    For full filmography, use :func:`get_filmography` separately.
+
+    Examples
+    --------
+
+    ```python
+    >>> from imdbinfo import get_name
+    >>> person = get_name("nm0000206")  # Keanu Reeves
+    >>> print(person.name)
+    Keanu Reeves
+    >>> print(person.primary_profession)
+    actor
+    ```
+    """
+    person_id, lang = normalize_imdb_id(person_id)
+    url = f"https://www.imdb.com/{lang}/name/nm{person_id}/"
+    logger.info("Fetching person %s from page HTML", person_id)
+    raw_json = _request_json_url(url)
+    person = parse_json_person_detail(raw_json)
+    logger.debug("Fetched url %s", url)
+    return person
 
 
 def get_name(person_id: str) -> Optional[PersonDetail]:
@@ -854,7 +703,6 @@ def get_name(person_id: str) -> Optional[PersonDetail]:
     return _get_name_graphql(person_id)
 
 
-@lru_cache(maxsize=128)
 def _get_name_graphql(person_id: str) -> Optional[PersonDetail]:
     """Fetch person details through IMDb's GraphQL API."""
     person_id, _ = normalize_imdb_id(person_id)
@@ -863,7 +711,7 @@ def _get_name_graphql(person_id: str) -> Optional[PersonDetail]:
     name_id = f"nm{person_id}"
     payload = {"query": NAME_QUERY, "variables": {"id": name_id}}
     logger.info("Fetching person %s from GraphQL API", person_id)
-    data = request_graphql_url(headers, name_id, payload, GRAPHQL_URL)
+    data = _request_graphql_url(headers, name_id, payload, GRAPHQL_URL)
     name = (data.get("data") or {}).get("name")
     if not name:
         raise ParseError(f"Name {name_id} not found in GraphQL response", url=GRAPHQL_URL)
@@ -912,7 +760,6 @@ def get_season_episodes(
     return _get_season_episodes_graphql(imdb_id, season)
 
 
-@lru_cache(maxsize=128)
 def _get_season_episodes_graphql(imdb_id: str, season: int = 1) -> SeasonEpisodesList:
     """Fetch season episodes through IMDb's GraphQL API."""
     imdb_id, _ = normalize_imdb_id(imdb_id)
@@ -933,6 +780,52 @@ def _get_season_episodes_graphql(imdb_id: str, season: int = 1) -> SeasonEpisode
     logger.debug("Fetched %d episodes for movie %s", len(episodes.episodes), imdb_id)
     return episodes
 
+def _get_all_episodes_html(imdb_id: str):
+    """Fetch all episodes for a TV series (across all seasons).
+
+    Retrieves the complete episode list for a series in chronological order.
+
+    Parameters
+    ----------
+    imdb_id : str
+        IMDb title ID, with or without the ``tt`` prefix. E.g. ``"tt1520211"`` or ``"1520211"``.
+
+    Returns
+    -------
+    list
+        List of :class:`~imdbinfo.models.BulkedEpisode` objects, each containing
+        episode title, number, rating, and other metadata.
+
+    Raises
+    ------
+    HTTPError
+        If IMDb returns a non-200 HTTP status.
+    WAFError
+        If AWS WAF blocks the request (HTTP 202). Retry later or use a different IP/proxy.
+    ParseError
+        If the HTML response lacks the ``__NEXT_DATA__`` JSON script tag.
+
+    Notes
+    -----
+    For a single season, use :func:`get_season_episodes` instead.
+    This function may be slower for long-running series.
+
+    Examples
+    --------
+
+    ```python
+    >>> from imdbinfo import get_all_episodes
+    >>> all_eps = get_all_episodes("tt0944947")  # Game of Thrones
+    >>> print(f"Total episodes: {len(all_eps)}")
+    ```
+    """
+    series_id, lang = normalize_imdb_id(imdb_id)
+    url = f"https://www.imdb.com/{lang}/search/title/?count=250&series=tt{series_id}&sort=release_date,asc"
+    logger.info("Fetching bulk episodes for series %s from HTML page", imdb_id)
+    raw_json = _request_json_url(url)
+    episodes = parse_json_bulked_episodes(raw_json)
+    logger.debug("Fetched %d episodes for series %s", len(episodes), imdb_id)
+    return episodes
 
 def get_all_episodes(imdb_id: str):
     """Fetch all episodes for a TV series (across all seasons).
@@ -974,7 +867,6 @@ def get_all_episodes(imdb_id: str):
     return _get_all_episodes_graphql(imdb_id)
 
 
-@lru_cache(maxsize=128)
 def _get_all_episodes_graphql(imdb_id: str):
     """Fetch all episodes through IMDb's GraphQL API."""
     imdb_id, _ = normalize_imdb_id(imdb_id)
@@ -1339,7 +1231,7 @@ def get_filmography(
         if not valid_roles:
             return {}
         role_values = tuple(valid_roles)
-    raw_json = _get_extended_name_info(imdb_id, role_values)
+    raw_json = _get_extended_name_info(imdb_id, _normalize_roles(role_values))
     if not raw_json:
         logger.warning("No full_credit found for name %s", imdb_id)
         return {}
@@ -1348,7 +1240,6 @@ def get_filmography(
     return full_credits_list
 
 
-@lru_cache(maxsize=128)
 def _get_extended_title_info(imdb_id: str) -> dict:
     """
     Fetch extended info using IMDb's GraphQL API:
@@ -1529,11 +1420,21 @@ def _get_extended_title_info(imdb_id: str) -> dict:
     )
     payload = {"query": query}
     logger.info("Fetching title %s from GraphQL API", imdb_id)
-    data = request_graphql_url(headers, imdbId, payload, url)
+    data = _request_graphql_url(headers, imdbId, payload, url)
     raw_json = data.get("data", {}).get("title", {})
     return raw_json
 
-@lru_cache(maxsize=128)
+def _normalize_roles(roles: Optional[Any]) -> Tuple[str, ...]:
+    """Canonicalize a roles argument so equivalent requests share a cache entry.
+
+    ``None``, an empty sequence, and an explicit list of the main roles all
+    resolve to the same canonical tuple of role values.
+    """
+    if not roles:
+        return tuple(role.value for role in MAIN_ROLES)
+    return tuple(roles)
+
+
 def _get_extended_name_info(
     person_id: str,
     roles: Optional[Any] = None,
@@ -1543,8 +1444,7 @@ def _get_extended_name_info(
     """
     person_id = "nm" + person_id
     country = _get_country_code_from_lang_locale()
-    if roles is None:
-        roles = tuple(role for role in MAIN_ROLES)
+    roles = _normalize_roles(roles)
     query_template = """
             query {
               name(id: "__NAME_ID__") {
@@ -1613,12 +1513,11 @@ def _get_extended_name_info(
     }
     payload = {"query": query}
     logger.info("Fetching person %s from GraphQL API", person_id)
-    data = request_graphql_url(headers, person_id, payload, url)
+    data = _request_graphql_url(headers, person_id, payload, url)
     raw_json = data.get("data", {}).get("name", {})
     return raw_json
 
 
-@lru_cache(maxsize=128)
 def get_media_gallery(
     imdb_id: str,
 ) -> Optional[MediaGallery]:
@@ -1668,29 +1567,4 @@ def get_media_gallery(
     return media_gallery
 
 
-def clear_all_caches() -> None:
-    """Clear all in-memory LRU caches across the library.
-
-    Purges the cached responses for both:
-    - HTML/Next.js scraping requests (:func:`request_json_url`)
-    - GraphQL queries (:func:`request_graphql_url`)
-
-    Use this when memory conservation is critical in long-running processes,
-    or after testing cache-sensitive behavior. Note that cache keys incorporate
-    locale segments, so switching locales does not require clearing caches
-    unless you explicitly wish to reclaim memory.
-
-    Examples
-    --------
-    ```python
-    >>> from imdbinfo import clear_all_caches
-    >>> clear_all_caches()
-    ```
-    """
-    if hasattr(request_json_url, "cache_clear"):
-        request_json_url.cache_clear()
-    search_title.cache_clear()
-    get_media_gallery.cache_clear()
-    _get_extended_title_info.cache_clear()
-    _get_extended_name_info.cache_clear()
 

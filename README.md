@@ -203,6 +203,70 @@ for item in results.titles:
     print(f"Original: {item.title} -> Localized: {item.title_localized}")
 ```
 
+### ⚙️ Configuration
+
+`imdbinfo` exposes a small, validated runtime configuration object holding the
+active **locale** and optional **proxy** settings.
+
+Set values in code:
+
+```python
+from imdbinfo import set_locale, get_locale, set_proxy, get_proxy, configure
+
+set_locale("it")                                  # set the locale
+set_proxy("http://proxy.example:8080")            # route all HTTP traffic through a proxy
+
+configure(locale="fr", proxies={"https": "https://proxy.example:8443"})  # set several at once
+print(get_locale(), get_proxy())
+```
+
+#### 🔁 Multiple proxies (rotation)
+
+Pass a list of proxies to rotate through them round-robin, one proxy per HTTP
+request. Each item can be a URL (applied to both `http` and `https`) or a
+protocol mapping:
+
+```python
+from imdbinfo import configure, set_proxy
+
+configure(
+    proxies=[
+        "http://user:pass@proxy1.example:8080",
+        "http://user:pass@proxy2.example:8080",
+        "socks5://proxy3.example:1080",
+    ]
+)
+
+# Or with per-protocol mappings
+set_proxy(
+    [
+        {"http": "http://proxy1.example:8080", "https": "http://proxy1.example:8080"},
+        {"http": "http://proxy2.example:8080", "https": "http://proxy2.example:8080"},
+    ]
+)
+```
+
+Requests use `proxy1`, `proxy2`, `proxy3`, `proxy1`, ... in order. A WAF
+challenge and its retry within the same request reuse the same proxy, and
+assigning a new list restarts rotation from the first entry.
+
+Or configure via environment variables / a `.env` file:
+
+```bash
+export IMDBINFO_LOCALE=it
+export IMDBINFO_PROXIES=http://proxy.example:8080
+```
+
+```dotenv
+# .env — multiple proxies as a JSON array
+IMDBINFO_PROXIES=["http://proxy1.example:8080", "http://proxy2.example:8080"]
+```
+
+`IMDBINFO_PROXIES` accepts a single URL (applied to `http` and `https`), a JSON
+object mapping protocols to URLs, or a JSON array of proxies to rotate. Invalid
+values raise a Pydantic `ValidationError`. Call `reset_config()` to restore
+import-time values.
+
 ---
 
 ### 🧩 More Data & Specialized Endpoints

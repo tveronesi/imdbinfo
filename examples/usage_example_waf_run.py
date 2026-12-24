@@ -8,11 +8,11 @@ import traceback
 # Enable detailed logging
 logging.basicConfig(level=logging.DEBUG, format="%(levelname)s:%(name)s:%(message)s")
 
-# Patch the request_handler to show WAF solver errors
+# Patch the _request_handler to show WAF solver errors
 import imdbinfo.services as services
 from imdbinfo_aws.aws import AwsSolver
 
-original_get_cookies = services.get_cookies
+original_get_cookies = services._get_cookies
 
 
 def patched_get_cookies(text, user_agent, force=False):
@@ -77,7 +77,7 @@ def patched_get_cookies(text, user_agent, force=False):
 
 
 # Monkey-patch
-services.get_cookies = patched_get_cookies
+services._get_cookies = patched_get_cookies
 
 # Now try to fetch a movie
 from imdbinfo import get_movie

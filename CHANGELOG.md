@@ -316,3 +316,18 @@
   - Update documentation, examples, and test suite for the new centralized caching architecture and clean method signatures.
   - Bump version to 0.17.0.
   - Update documentation and models to enhance clarity and detail for IMDb data retrieval
+
+## v0.17.1
+  - Add imdbinfo/cache.py with register_cache/clear_all_caches registry; clear_all_caches() now clears every cached function (previously missed 6 caches: _get_movie_graphql, _get_awards_graphql, _get_name_graphql, _get_season_episodes_graphql, _get_all_episodes_graphql, and the GraphQL transport cache).
+  - Remove circular import in locale.py: import clear_all_caches from cache.py instead of lazily importing services.
+  - Normalize roles in _get_extended_name_info via _normalize_roles() so None, [], and explicit main roles share one cache entry.
+  - Extract WAF cookie cache into imdbinfo/waf_cache.py; services.py now imports the helpers instead of owning the cookie state.
+  - Rename internal transport helpers to underscore-prefixed names (_get_cookies, _request_handler, _request_json_url, _request_graphql_url) per PEP 8; keep constants and public API names.
+  - Import clear_all_caches from cache.py in __init__.py; drop unused re-export from services.py.
+  - Cache only at the transport layer: remove all service-layer @lru_cache decorators (_get_* helpers, search_title, get_media_gallery). Fix _request_graphql_url so it actually delegates to _request_graphql_cached (previously duplicated the HTTP body and never used the GraphQL transport cache).
+  - Reintroduce HTML fetching helpers _get_movie_html, _get_awards_html, _get_name_html and _get_all_episodes_html, building locale-aware IMDb URLs and parsing with the existing parse_json_* functions.
+  - Add centralized configuration (imdbinfo/config.py, imdbinfo/helpers.py): a pydantic-settings Settings object holding the runtime locale and optional proxies, loaded from IMDBINFO_* env vars / .env and overridable via configure()/reset_config(). Move the active locale from the module global into config.locale; set_locale normalizes case/whitespace.
+  - Add set_proxy/get_proxy helpers and pass config.proxies to every HTTP transport (niquests.get/post and curl_cffi). Export Settings, config, configure, reset_config, set_locale, get_locale, set_proxy and get_proxy from the package root.
+  - Add pydantic-settings dependency; add tests/test_config.py and HTML-fetching tests; update existing transport stubs to accept proxies.
+  - Document the configuration mechanism in README, docs (new configuration guide and API reference page, mkdocs nav) and AGENTS.md.
+
